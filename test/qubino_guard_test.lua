@@ -30,6 +30,9 @@ local function advance(sec)
 end
 
 local M = dofile("patches/zwave-window-treatment/qubino_guard.lua")
+-- The module prefers LuaSocket wall-clock time when installed. Keep all
+-- timers and elapsed-time comparisons on the same simulated clock.
+M.now = function() return now end
 assert(hook == M.on_event, "on_event registered")
 
 local function new_device(level)

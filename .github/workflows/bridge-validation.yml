@@ -40,6 +40,8 @@ jobs:
             done
           done
       - name: Python ACL tests
+        if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s test -p 'test_generate_acl.py' -v
       - name: Real isolated Mosquitto and LuaSocket transport
+        if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
