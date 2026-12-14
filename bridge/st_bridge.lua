@@ -20,6 +20,8 @@ local cfg = require "st_bridge_config"
 
 local bridge = {
   devices = {},   -- device_id -> device object
+  pending_colour = {}, -- device -> component -> delayed colour request token
+  session_generation = 0,
   topics = {},    -- device_id -> list of retained discovery topics
   started = os.time(),
   events = 0,
@@ -47,7 +49,6 @@ function bridge.subscribe(filter, fn)
 end
 
 local STATE = "stb"
-local CMD_VERIFY_S = 3 -- on/off command check (see on_message)
 local CMD = "stbc"
 
 -- Per-device availability. The hub knows when a Zigbee / Z-Wave device is offline, but
@@ -277,6 +278,8 @@ local function publish_bridge_discovery()
 end
 
 local function on_connect(m)
+  bridge.session_generation = bridge.session_generation + 1
+  bridge.pending_colour = {}
   m:publish(bridge.status_topic, "online", true)
   local topics = { CMD .. "/#", "homeassistant/status" }
   for _, e in ipairs(bridge.extra) do topics[#topics + 1] = e.filter end
@@ -286,15 +289,67 @@ local function on_connect(m)
   publish_bridge_diag()
 end
 
-local function parse_args(cap_id, command, payload)
-  if command == "cmd" then return payload, {} end
-  local ok, v = pcall(json.decode, payload)
-  if not ok or v == nil then return command, { payload } end
-  if type(v) == "table" and #v > 0 then return command, v end
-  return command, { v }
+-- Accept only commands exposed by the HA discovery mapping, on a component that
+-- actually declares that capability. Do not coerce malformed values to zero.
+local SIMPLE = {
+  switch = { on = true, off = true },
+  refresh = { refresh = true },
+  windowShade = { open = true, close = true, pause = true },
+  windowShadePreset = { presetPosition = true },
+}
+local NUMERIC = {
+  switchLevel = { "setLevel", 0, 100 },
+  colorTemperature = { "setColorTemperature", 2200, 6500 },
+  windowShadeLevel = { "setShadeLevel", 0, 100 },
+}
+local function in_range(v, lo, hi)
+  return type(v) == "number" and v >= lo and v <= hi
 end
 
-local function on_message(topic, payload)
+local function validate_command(device, comp_id, cap_id, command, payload)
+  local comp = device.profile.components[comp_id]
+  if not comp or type(payload) ~= "string" or #payload > 4096 then return end
+  local present = false
+  for _, cap in pairs(comp.capabilities) do
+    if cap.id == cap_id then present = true; break end
+  end
+  if not present then return end
+  if SIMPLE[cap_id] then
+    if command == "cmd" and SIMPLE[cap_id][payload] then return payload, {} end
+    return
+  end
+  local n = NUMERIC[cap_id]
+  if n then
+    if command ~= n[1] or not payload:match("^%d+$") then return end
+    local value = tonumber(payload)
+    if in_range(value, n[2], n[3]) then return command, { math.floor(value) } end
+    return
+  end
+  if (cap_id == "colorControl" and command == "setColor") or
+     (cap_id == ha.STHM_REQ and command == "sendRequest") then
+    local ok, value = pcall(json.decode, payload)
+    if not ok or type(value) ~= "table" then return end
+    if cap_id == "colorControl" then
+      if not in_range(value.hue, 0, 100) or not in_range(value.saturation, 0, 100) then return end
+      for k in pairs(value) do if k ~= "hue" and k ~= "saturation" then return end end
+      return command, { { hue = value.hue, saturation = value.saturation } }
+    end
+    for k in pairs(value) do if k ~= "value" and k ~= "code" then return end end
+    if value.value == "disarm" then
+      if type(value.code) ~= "string" or #value.code == 0 or #value.code > 128 then return end
+      return command, { value.value, value.code }
+    elseif value.value == "armAway" or value.value == "armStay" then
+      return command, { value.value }
+    end
+  end
+end
+
+local function invalidate_colour(device, comp_id)
+  local pending = bridge.pending_colour[device.id]
+  if pending then pending[comp_id] = nil end
+end
+
+local function on_message(topic, payload, retained)
   if topic == "homeassistant/status" then
     if payload == "online" then
       publish_bridge_discovery()
@@ -311,49 +366,50 @@ local function on_message(topic, payload)
   end
   local dev_id, comp_id, cap_id, command = topic:match("^" .. CMD .. "/([^/]+)/([^/]+)/([^/]+)/([^/]+)$")
   if not dev_id then return end
-  if cap_id == ha.STHM_CAP then return end -- mirrors STHM, set only by the SmartThings rules
+  if retained or cap_id == ha.STHM_CAP then return end
   local device = bridge.devices[dev_id]
   if not device then return end -- belongs to another bridged driver
-  local cmd_name, args = parse_args(cap_id, command, payload)
-  cmd_name, args = ha.normalize_command(cap_id, cmd_name, args)
+  local cmd_name, args = validate_command(device, comp_id, cap_id, command, payload)
+  if not cmd_name then return end
+  local generation = bridge.session_generation
+  local function current()
+    return bridge.devices[dev_id] == device and bridge.mqtt.connected
+      and bridge.session_generation == generation
+  end
+  local is_colour = cap_id == "colorControl" or cap_id == "colorTemperature"
+  if is_colour or (cap_id == "switch" and cmd_name == "off")
+      or (cap_id == "switchLevel" and args[1] == 0) then
+    invalidate_colour(device, comp_id)
+  end
   local cap_command = { component = comp_id, capability = cap_id, command = cmd_name, args = args }
   bridge.commands = bridge.commands + 1
   local function dispatch(c)
     device.thread:queue_event(function()
+      if not current() then return end
       local ok, err = pcall(bridge.driver.handle_capability_command, bridge.driver, device, c, true)
       if not ok then set_error("command " .. c.capability .. "." .. tostring(c.command) .. ": " .. tostring(err)) end
     end)
   end
-  -- Zigbee lamps ignore color commands while off (HA sends the color before "on"):
-  -- switch on first and send the color once the lamp is up.
-  if (cap_id == "colorControl" or cap_id == "colorTemperature")
-      and device:get_latest_state(comp_id, "switch", "switch") == "off" then
+  -- Preserve the upstream colour-before-on workaround, but never execute a
+  -- delayed colour command after an off, replacement, removal or reconnect.
+  if is_colour and device:get_latest_state(comp_id, "switch", "switch") == "off" then
+    local pending = bridge.pending_colour[dev_id] or {}
+    bridge.pending_colour[dev_id] = pending
+    local token = {}
+    pending[comp_id] = token
     dispatch({ component = comp_id, capability = "switch", command = "on", args = {} })
-    device.thread:call_with_delay(1.5, function() dispatch(cap_command) end)
-    return
-  end
-  dispatch(cap_command)
-
-  -- On/off check: an on/off/level command that left the switch unchanged after a few seconds
-  -- is sent once more. Seen on an IKEA bulb after hours of idling: the first command(s) from HA
-  -- reached the driver but the lamp did not react, a refresh "woke it up". Logged as WARN so it
-  -- shows up in the bridge's last_log, to see how often it happens.
-  local want
-  if cap_id == "switch" and (cmd_name == "on" or cmd_name == "off") then
-    want = cmd_name
-  elseif cap_id == "switchLevel" and cmd_name == "setLevel" and type(args[1]) == "number" then
-    want = args[1] > 0 and "on" or "off"
-  end
-  if want and device:get_latest_state(comp_id, "switch", "switch") ~= want then
-    device.thread:call_with_delay(CMD_VERIFY_S, function()
-      local now = device:get_latest_state(comp_id, "switch", "switch")
-      if now ~= want then
-        log.warn(string.format("[st_bridge] %s: %s.%s had no effect in %ds (switch=%s), sending again",
-          tostring(device.label), cap_id, tostring(cmd_name), CMD_VERIFY_S, tostring(now)))
+    device.thread:call_with_delay(1.5, function()
+      if not current() or pending[comp_id] ~= token then return end
+      pending[comp_id] = nil
+      if device:get_latest_state(comp_id, "switch", "switch") == "on" then
         dispatch(cap_command)
       end
     end)
+    return
   end
+  dispatch(cap_command)
+  -- No delayed on/off retries: the original driver handles its own delivery,
+  -- and an automatic retry could override a newer MQTT or SmartThings command.
 end
 
 -- Broker settings. A private build bakes them into st_bridge_config.lua (build.py with
@@ -425,6 +481,9 @@ local function hook_device(device)
     local ok, perr = pcall(function()
       bridge.events = bridge.events + 1
       seen(self)
+      if cap_id == "switch" and attr == "switch" and value == "off" then
+        invalidate_colour(self, component.id)
+      end
       bridge.publish_state(self, component.id, cap_id, attr, value)
     end)
     if not ok then set_error("publish: " .. tostring(perr)) end
@@ -466,6 +525,7 @@ function bridge.attach(driver)
     elseif event == "removed" then
       pcall(remove_discovery, device.id)
       bridge.devices[device.id] = nil
+      bridge.pending_colour[device.id] = nil
       bridge.last_seen[device.id], bridge.probed[device.id], bridge.offline[device.id] = nil, nil, nil
     end
     if event == "init" or event == "added" or event == "infoChanged" or event == "removed" then

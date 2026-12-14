@@ -101,7 +101,7 @@ local bridge = require "st_bridge"
 bridge.attach(driver)
 assert(#spawned == 3, "mqtt coroutines not started")
 
-local lamp = new_device("dev-1", "Chamber lamp", { "switch", "switchLevel", "colorTemperature", "refresh" })
+local lamp = new_device("dev-1", "Chamber lamp", { "switch", "switchLevel", "colorTemperature", "colorControl", "refresh" })
 local ret = driver.lifecycle_dispatcher:dispatch(driver, lamp, "init")
 assert(ret == "dispatched", "original dispatch result lost")
 assert(#publishes() == 0, "published while disconnected")
@@ -175,8 +175,15 @@ assert(handled[4].command == "setColor" and handled[4].args[1].hue == 33.3)
 -- lamp is "off" in the fake state cache: colour commands are preceded by "on"
 lamp._state.main.switch.switch = "off"
 handled = {}
+local delayed_colour
+local orig_colour_delay = lamp.thread.call_with_delay
+lamp.thread.call_with_delay = function(_, _, fn) delayed_colour = fn end
 msg("stbc/dev-1/main/colorTemperature/setColorTemperature", "3000")
-assert(#handled == 2 and handled[1].command == "on" and handled[2].command == "setColorTemperature", "no on-before-colour")
+assert(#handled == 1 and handled[1].command == "on" and delayed_colour, "no on-before-colour")
+lamp._state.main.switch.switch = "on"
+delayed_colour()
+assert(#handled == 2 and handled[2].command == "setColorTemperature", "colour not sent after confirmed on")
+lamp.thread.call_with_delay = orig_colour_delay
 assert(find(publishes(), "homeassistant/light/stb_dev-1_main_light/config"), "no rediscovery on HA birth")
 
 -- sensor device: binary + sensor + button mapping, button not retained
@@ -358,26 +365,66 @@ now = now + 5000; bridge.check_availability()
 assert(avail(publishes(), "sens-1") == nil, "battery device never offline")
 os.time = real_time
 
--- on/off check: a command that did not change the switch in 3 s is sent once more
+-- Retained / malformed / unsupported commands must never dispatch.
+do
+  handled = {}
+  local prefix = "stbc/dev-1/main/"
+  msg(prefix .. "switch/cmd", "on", true)
+  msg(prefix .. "switch/cmd", "toggle")
+  msg(prefix .. "switchLevel/setLevel", "garbage")
+  msg(prefix .. "switchLevel/setLevel", "-1")
+  msg(prefix .. "switchLevel/setLevel", "101")
+  msg(prefix .. "switchLevel/setLevel", "10.5")
+  msg(prefix .. "switchLevel/setLevel", "1e2")
+  msg(prefix .. "colorTemperature/setColorTemperature", "6501")
+  msg(prefix .. "colorControl/setColor", '{"hue":101,"saturation":50}')
+  msg(prefix .. "colorControl/setColor", '{"hue":10,"saturation":50,"extra":1}')
+  msg(prefix .. "battery/cmd", "refresh")
+  msg("stbc/dev-1/missing/switch/cmd", "on")
+  assert(#handled == 0, "unsafe command dispatched")
+  msg(prefix .. "switch/cmd", "on", false)
+  msg(prefix .. "switchLevel/setLevel", "0")
+  msg(prefix .. "switchLevel/setLevel", "100")
+  assert(#handled == 3, "valid boundary commands rejected")
+end
+
+-- No delayed retry of on/off, and a pending colour is invalidated by a new off.
 do
   local delayed = {}
   local orig = lamp.thread.call_with_delay
-  lamp.thread.call_with_delay = function(_, s, fn) delayed[#delayed + 1] = { s = s, fn = fn } end
+  lamp.thread.call_with_delay = function(_, _, fn) delayed[#delayed + 1] = fn end
   lamp._state.main.switch.switch = "off"
   handled = {}
-  local msg = bridge.mqtt.opts.on_message
-  msg("stbc/dev-1/main/switchLevel/setLevel", "80")
-  assert(#handled == 1 and #delayed == 1 and delayed[1].s == 3, "no check scheduled")
-  lamp._state.main.switch.switch = "on" -- the lamp reacted
-  delayed[1].fn()
-  assert(#handled == 1, "resent although it worked")
-  lamp._state.main.switch.switch = "on"
+  msg("stbc/dev-1/main/switch/cmd", "on")
   msg("stbc/dev-1/main/switch/cmd", "off")
-  delayed[2].fn() -- still "on": no effect
-  assert(#handled == 3 and handled[3].command == "off", "not resent")
-  assert(#delayed == 2, "resend must not schedule another check")
+  assert(#handled == 2 and #delayed == 0, "stale switch retry scheduled")
+  msg("stbc/dev-1/main/colorTemperature/setColorTemperature", "3000")
+  assert(#delayed == 1 and #handled == 3, "colour not queued")
+  msg("stbc/dev-1/main/switch/cmd", "off")
+  lamp._state.main.switch.switch = "on" -- even a late report cannot revive the old colour
+  delayed[1]()
+  assert(#handled == 4, "obsolete colour dispatched")
+  lamp._state.main.switch.switch = "off"
+  msg("stbc/dev-1/main/colorTemperature/setColorTemperature", "3100")
+  assert(#delayed == 2)
+  bridge.mqtt.opts.on_connect(bridge.mqtt)
+  lamp._state.main.switch.switch = "on"
+  delayed[2]()
+  assert(#handled == 5, "old-session colour dispatched")
   lamp.thread.call_with_delay = orig
 end
 
+-- Wire-level PUBLISH metadata must survive decoding.
+do
+  local M = require "st_bridge_mqtt"
+  local body = string.char(0, 3) .. "a/b" .. "on"
+  local topic, payload, retained = M.decode_publish(0x31, body)
+  assert(topic == "a/b" and payload == "on" and retained == true)
+  topic, payload, retained = M.decode_publish(0x30, body)
+  assert(topic == "a/b" and payload == "on" and retained == false)
+  assert(M.decode_publish(0x30, string.char(0, 20) .. "a/b") == nil)
+  assert(M.decode_publish(0x32, body) == nil)
+  assert(M.decode_publish(0x30, string.char(0, 3) .. "a/#") == nil)
+end
 
 print("OK - all st_bridge tests passed")

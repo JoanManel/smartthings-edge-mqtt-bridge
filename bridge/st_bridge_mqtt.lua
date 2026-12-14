@@ -7,6 +7,7 @@ local log = require "log"
 
 local M = {}
 M.__index = M
+local MAX_PACKET = 262144 -- bound inbound allocation on the hub
 
 local function u16(n) return string.char((n >> 8) & 0xFF, n & 0xFF) end
 local function str(s) return u16(#s) .. s end
@@ -80,20 +81,37 @@ end
 function M:_read_packet()
   local h, err = self:_read_exact(1)
   if not h then return nil, err end
-  local mult, len = 1, 0
-  repeat
+  local mult, len, done = 1, 0, false
+  for _ = 1, 4 do
     local b, e = self:_read_exact(1)
     if not b then return nil, e end
     b = b:byte()
     len = len + (b & 0x7F) * mult
+    if len > MAX_PACKET then return nil, "packet too large" end
+    if (b & 0x80) == 0 then done = true; break end
     mult = mult * 128
-  until (b & 0x80) == 0
+  end
+  if not done then return nil, "invalid remaining length" end
   local body = ""
   if len > 0 then
     body, err = self:_read_exact(len)
     if not body then return nil, err end
   end
   return h:byte(), body
+end
+
+-- The broker must deliver at QoS 0 (the only QoS requested by this client).
+-- Preserve RETAIN metadata so the command layer can reject replay on subscribe.
+function M.decode_publish(header, body)
+  if (header >> 4) ~= 3 or (header & 0x06) ~= 0 or (header & 0x08) ~= 0 then
+    return nil, "unsupported PUBLISH flags"
+  end
+  if #body < 3 then return nil, "truncated PUBLISH" end
+  local n = (body:byte(1) << 8) | body:byte(2)
+  if n == 0 or n > #body - 2 then return nil, "invalid topic length" end
+  local topic = body:sub(3, 2 + n)
+  if topic:find("[+#%z]") then return nil, "invalid publish topic" end
+  return topic, body:sub(3 + n), (header & 1) ~= 0
 end
 
 function M:_session()
@@ -153,12 +171,10 @@ function M:_session()
     if not t then self:_drop(); return nil, "read: " .. tostring(b) end
     local kind = t >> 4
     if kind == 3 then -- PUBLISH
-      local tlen = (b:byte(1) << 8) | b:byte(2)
-      local topic = b:sub(3, 2 + tlen)
-      local pos = 3 + tlen
-      if ((t >> 1) & 0x03) > 0 then pos = pos + 2 end -- packet id for QoS>0
+      local topic, payload, retained = M.decode_publish(t, b)
+      if not topic then self:_drop(); return nil, payload end
       if o.on_message then
-        local mok, merr = pcall(o.on_message, topic, b:sub(pos))
+        local mok, merr = pcall(o.on_message, topic, payload, retained)
         if not mok then log.error("[st_bridge] on_message: " .. tostring(merr)) end
       end
     end
