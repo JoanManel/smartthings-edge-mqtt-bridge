@@ -169,17 +169,30 @@ class MosquittoTest(unittest.TestCase):
             command = ["mosquitto", "-c", str(conf), "-v"]
         cls.broker = subprocess.Popen(command, stdout=cls.log, stderr=subprocess.STDOUT)
         cls.addClassCleanup(cls.stop_broker)
-        for _ in range(400):
+        # Docker's port proxy may accept TCP before the broker is ready.
+        # Require a full authenticated MQTT handshake and ordered PINGRESP.
+        deadline = time.monotonic() + 30
+        last_error = "not ready"
+        while time.monotonic() < deadline:
             if cls.broker.poll() is not None:
                 cls.log.seek(0)
-                raise RuntimeError(cls.log.read())
+                raise RuntimeError("Broker exited:\n" + cls.log.read())
+            probe = None
             try:
-                with socket.create_connection(("127.0.0.1", cls.port), timeout=0.1):
-                    break
-            except OSError:
-                time.sleep(0.05)
+                probe = Client(cls.port, "ci-readiness", "observer", "ci-observer-password")
+                if probe.rc != 0:
+                    raise RuntimeError(f"Readiness CONNACK rc={probe.rc}")
+                probe.barrier()
+                break
+            except (OSError, EOFError, AssertionError, RuntimeError) as exc:
+                last_error = str(exc)
+                time.sleep(0.2)
+            finally:
+                if probe is not None:
+                    probe.close()
         else:
-            raise RuntimeError("Broker did not start")
+            cls.log.seek(0)
+            raise RuntimeError(f"Broker readiness failed: {last_error}\n" + cls.log.read())
 
     @classmethod
     def stop_broker(cls):
@@ -193,6 +206,9 @@ class MosquittoTest(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.broker.kill()
                 cls.broker.wait()
+        # Synthetic fixtures only. Retain the broker's diagnostic output in CI.
+        cls.log.seek(0)
+        print("\n--- isolated broker log ---\n" + cls.log.read(), flush=True)
 
     def client(self, name, user=None, password=None, expected=0):
         c = Client(self.port, name, user, password)

@@ -14,3 +14,5 @@ python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
 No live Mosquitto configuration, production credentials or network addresses are used. Build pinning and actual Edge/hardware tests remain separate gates. Do not merge based on source review alone.
 
 CI uses an isolated Eclipse Mosquitto 2.0.22 container, with a read-only synthetic fixture mount, non-root UID, no Linux capabilities and loopback-only host port. This avoids host-package profile restrictions without changing AppArmor or the system broker. To reproduce this mode locally, pull the image and set `MOSQUITTO_TEST_IMAGE=eclipse-mosquitto:2.0.22` for the integration test. The image tag is versioned, not digest-pinned.
+
+The broker readiness check now requires an authenticated MQTT CONNECT and PINGRESP, not only an open TCP port. The container's synthetic broker log is printed at cleanup. Build verification runs even if another test fails, but artifact publication still requires a successful job.
