@@ -45,3 +45,7 @@ No changes to the existing hub or live broker are made by this branch. No GitHub
 - Preserve password bytes (including spaces); no trimming. Do not log broker host/port in bridge configuration messages. Keep the existing public/private build modes for now, but require public-mode builds in the pilot; no baked credentials.
 - Generate a per-driver ACL fragment using actual UUIDs and component capability IDs. No broad discovery or command grants, no network access/config edits from generator. See `docs/broker-acl.md`. The real broker must verify the broad subscription filter with exact read ACLs; new device/profile metadata requires updating permissions.
 - Local validation: 28/28 pure Lua 5.4 security checks; 8/8 Python ACL generator unit tests; 30/30 complete transport module checks rerun. Actual broker/Edge and full bridge tests remain pending. No GitHub Actions used.
+
+## CI validation (phase 5)
+
+Added Ubuntu CI for the complete repository regression suite and isolated Mosquitto integration. See `docs/validation.md`. CI execution status must be checked before approval; no live deployment.

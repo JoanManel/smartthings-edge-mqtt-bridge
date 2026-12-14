@@ -1,0 +1,45 @@
+name: Bridge validation
+
+on:
+  push:
+    branches:
+      - gmag/mqtt-hardening
+      - main
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-validation-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.3 lua5.4 lua-dkjson lua-socket mosquitto python3-yaml
+      - name: Lua syntax and regression tests
+        run: |
+          set -euo pipefail
+          for version in 5.3 5.4; do
+            find bridge drivers patches test -type f -name '*.lua' -print0 | xargs -0 -n1 "luac$version" -p
+            for file in test/*_test.lua; do
+              echo "::group::Lua $version: $file"
+              "lua$version" "$file"
+              echo "::endgroup::"
+            done
+          done
+      - name: Python ACL tests
+        run: python3 -m unittest discover -s test -p 'test_generate_acl.py' -v
+      - name: Real isolated Mosquitto and LuaSocket transport
+        run: python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v

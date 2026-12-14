@@ -1,0 +1,14 @@
+# Regression validation
+
+The public fork uses a standard Ubuntu runner, with read-only repository permissions and no secrets. The workflow runs each existing Lua regression test in Lua 5.3 and 5.4, Python ACL unit tests, and an isolated actual Mosquitto process on a temporary loopback port. The latter uses synthetic accounts and UUIDs and checks both allowed and denied message delivery, broad subscription filtering, authentication, retained command metadata, real TCP session setup, state publication and LWT. The production Lua MQTT module is exercised through LuaSocket, with a synchronous channel fixture; this is not the Edge cosock scheduler, a physical Zigbee device, or proof of internet-free operation.
+
+Run on an Ubuntu development machine with the dependencies in the workflow:
+```sh
+for version in 5.3 5.4; do
+  for file in test/*_test.lua; do lua$version "$file" || exit 1; done
+done
+python3 -m unittest discover -s test -p 'test_generate_acl.py' -v
+python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
+```
+
+No live Mosquitto configuration, production credentials or network addresses are used. Build pinning and actual Edge/hardware tests remain separate gates. Do not merge based on source review alone.
