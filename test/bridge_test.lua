@@ -16,7 +16,7 @@ package.preload["cosock"] = function()
     spawn = function(fn, name) spawned[#spawned + 1] = name end,
     socket = { sleep = function() end, tcp = function() error("no tcp in test") end },
     channel = { new = function()
-      return { send = function(_, msg) sent[#sent + 1] = msg end }, { receive = function() end }
+      return { send = function(_, msg) sent[#sent + 1] = msg.data end }, { receive = function() end }
     end },
   }
 end
@@ -112,9 +112,8 @@ assert(lamp:register_native_capability_attr_handler("switch", "switch") == nil, 
 -- connect -> availability, subscribe, discovery, current state
 bridge.mqtt.connected = true
 bridge.mqtt.opts.on_connect(bridge.mqtt)
-local subs = 0
-for _, p in ipairs(sent) do if decode(p).kind == "subscribe" then subs = subs + 1 end end
-assert(subs == 1, "no SUBSCRIBE")
+local subs = bridge.mqtt.opts.subscriptions()
+assert(#subs == 2 and subs[1] == "stbc/#" and subs[2] == "homeassistant/status", "wrong subscriptions")
 local pubs = publishes()
 assert(find(pubs, "stb/_bridge/zigbee-switch/status").payload == "online")
 local light = find(pubs, "homeassistant/light/stb_dev-1_main_light/config")
@@ -294,9 +293,8 @@ local got = {}
 bridge.subscribe("stmirror/+/+", function(topic, payload) got[#got + 1] = topic .. "=" .. payload end)
 sent = {}
 bridge.mqtt.opts.on_connect(bridge.mqtt)
-local subpkt
-for _, p in ipairs(sent) do if decode(p).kind == "subscribe" then subpkt = p end end
-assert(subpkt and subpkt:find("stmirror/+/+", 1, true), "extra filter not subscribed")
+local filters = bridge.mqtt.opts.subscriptions()
+assert(#filters == 3 and filters[3] == "stmirror/+/+", "extra filter not subscribed")
 publishes()
 handled = {}
 msg("stmirror/kitchen/motion", "active")

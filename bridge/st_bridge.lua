@@ -277,13 +277,16 @@ local function publish_bridge_discovery()
   end
 end
 
+local function subscriptions()
+  local topics = { CMD .. "/#", "homeassistant/status" }
+  for _, e in ipairs(bridge.extra) do topics[#topics + 1] = e.filter end
+  return topics
+end
+
 local function on_connect(m)
   bridge.session_generation = bridge.session_generation + 1
   bridge.pending_colour = {}
   m:publish(bridge.status_topic, "online", true)
-  local topics = { CMD .. "/#", "homeassistant/status" }
-  for _, e in ipairs(bridge.extra) do topics[#topics + 1] = e.filter end
-  m:subscribe(topics)
   publish_bridge_discovery()
   for _, device in pairs(bridge.devices) do publish_discovery(device) end
   publish_bridge_diag()
@@ -541,7 +544,7 @@ function bridge.attach(driver)
     username = b.username, password = b.password,
     keepalive = 60,
     will_topic = bridge.status_topic, will_payload = "offline",
-    on_connect = on_connect, on_message = on_message,
+    subscriptions = subscriptions, on_connect = on_connect, on_message = on_message,
   })
   bridge.mqtt:start()
   driver:call_on_schedule(60, function() pcall(publish_bridge_diag) end, "st_bridge diag")

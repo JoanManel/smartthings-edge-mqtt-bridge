@@ -21,3 +21,12 @@ No changes to the existing hub or live broker are made by this branch. No GitHub
 ## Focused local validation (2026-12-14)
 
 32/32 focused assertions passed using the local Lua 5.4 runtime. The command intake/dispatch and PUBLISH decoder excerpts were copied from commit `a8d21cb48be85eb57d4c5a40f28dbc3735a20184` and checked against the connector-fetched lengths and FNV-1a checksums (5069 bytes / 612787664 and 504 bytes / 47973521, respectively). The harness mocked Edge devices, timers, the command dispatcher and JSON fixtures. It exercised retained replay rejection, invalid commands/ranges, valid commands, delayed colour cancellation, disconnected sessions, removed devices and malformed PUBLISH data. This does not test the real JSON parser, full source suite, MQTT socket/session, Edge runtime or physical devices. Full checkout failed due to unavailable GitHub DNS in the execution environment. No GitHub Actions were used.
+
+## Transport hardening (phase 2)
+
+- Require a successful CONNACK and matching SUBACK for all requested QoS 0 subscriptions before marking the MQTT connection ready. Buffer at most 32 pre-SUBACK publications of at most 16 KiB each; deliver after readiness.
+- Tag queued packets with a socket and connection generation. An obsolete writer cannot close a new socket or publish old queued data. On reconnect the bridge republishes discovery and cached state; non-retained events during outages can be lost.
+- Limit incoming packet bodies to 256 KiB and queued outgoing data to 1024 packets or 2 MiB (plus at most one in-flight packet). Disconnect and resynchronize on queue overflow. Short successful writes continue on the same socket; any partial error/read timeout closes it.
+- Track outstanding PINGREQ and close on missing PINGRESP. Contain session and writer exceptions; prevent duplicate workers. Reconnect backoff is 5–60 seconds. Keep MQTT 3.1.1 QoS 0, no TLS.
+- Transport test: `test/mqtt_transport_test.lua` uses simulated cosock sockets/channels and has no external Lua dependencies. 30/30 counted checks passed under Lua 5.4 locally. The bridge's existing test was adapted to the new subscription/queue interface; the full suite and actual cosock/Mosquitto integration have not been executed. Test with Lua 5.3 and actual Edge runtime before deployment.
+- Known limits: successful SUBACK does not prove individual publish ACL permissions (MQTT QoS 0); application-level availability, stale discovery cleanup, sleeping sensors and log redaction remain open. No live configuration modified.
