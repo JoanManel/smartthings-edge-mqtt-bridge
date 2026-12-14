@@ -17,3 +17,7 @@ Baseline: upstream commit `15d1ff5df23503d06285078143ca3c6514066d82`. This is a 
 5. Execute all available offline tests, then test one non-critical light: app control, HA control, actual reports, broker interruption, hub restart, internet disconnected, and driver rollback. Do not install alarm or motion-mirror extensions as part of this pilot.
 
 No changes to the existing hub or live broker are made by this branch. No GitHub Actions workflow is introduced.
+
+## Focused local validation (2026-12-14)
+
+32/32 focused assertions passed using the local Lua 5.4 runtime. The command intake/dispatch and PUBLISH decoder excerpts were copied from commit `a8d21cb48be85eb57d4c5a40f28dbc3735a20184` and checked against the connector-fetched lengths and FNV-1a checksums (5069 bytes / 612787664 and 504 bytes / 47973521, respectively). The harness mocked Edge devices, timers, the command dispatcher and JSON fixtures. It exercised retained replay rejection, invalid commands/ranges, valid commands, delayed colour cancellation, disconnected sessions, removed devices and malformed PUBLISH data. This does not test the real JSON parser, full source suite, MQTT socket/session, Edge runtime or physical devices. Full checkout failed due to unavailable GitHub DNS in the execution environment. No GitHub Actions were used.
