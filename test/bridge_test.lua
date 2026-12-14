@@ -276,7 +276,8 @@ publishes()
 local logmod = require "log"
 logmod.error_with({ hub_logs = true }, "default thread encountered error: boom")
 local d2 = json.decode(find(publishes(), "stb/_bridge/zigbee-switch/diag").payload)
-assert(d2.last_log:find("ERROR default thread encountered error: boom", 1, true), "log not mirrored: " .. tostring(d2.last_log))
+assert(d2.last_log:find("ERROR driver error (details omitted)", 1, true), "safe log summary missing")
+assert(not json.encode(d2):find("default thread encountered error: boom", 1, true), "raw error escaped to diagnostics")
 assert(find(pubs, "homeassistant/sensor/stb_bridge_zigbee-switch_last_log/config") or true)
 
 -- event hooks get the previous value (patches use it to react to real changes only)

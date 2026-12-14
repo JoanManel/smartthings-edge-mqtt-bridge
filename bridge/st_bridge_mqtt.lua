@@ -3,6 +3,7 @@
 local cosock = require "cosock"
 local socket = cosock.socket
 local log = require "log"
+local security = require "st_bridge_security"
 local M = {}
 M.__index = M
 local MAX_PACKET, MAX_QUEUE, MAX_BYTES = 262144, 1024, 2097152
@@ -40,6 +41,7 @@ function M:_drop(sock)
 end
 
 function M:_fail(sock, err)
+  err = security.transport_error(err)
   if self.sock == sock then
     self.last_error = err
     self:_drop(sock)
@@ -242,7 +244,7 @@ function M:start()
       local ok, _, err = pcall(self._session, self)
       if not ok then err = "MQTT session exception" end -- do not leak credentials in exceptions
       self:_drop()
-      self.last_error = tostring(err or "disconnected")
+      self.last_error = security.transport_error(err or "disconnected")
       if self.session_ok then backoff = 5; self.session_ok = false end
       log.warn("[st_bridge] MQTT session ended: " .. self.last_error .. ", retry in " .. backoff .. "s")
       socket.sleep(backoff)

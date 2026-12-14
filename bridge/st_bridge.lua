@@ -17,6 +17,7 @@ local cosock = require "cosock"
 local Mqtt = require "st_bridge_mqtt"
 local ha = require "st_bridge_ha"
 local health = require "st_bridge_health"
+local security = require "st_bridge_security"
 local cfg = require "st_bridge_config"
 
 local bridge = {
@@ -65,23 +66,20 @@ local AVAIL_CHECK_S = 120
 local AVAIL_PROBE_S = 600
 local AVAIL_OFFLINE_S = 1200
 
-local function set_error(msg)
-  bridge.last_error = ((os.date and os.date("!%H:%M:%S ")) or "") .. tostring(msg)
-  log.warn("[st_bridge] " .. tostring(msg))
+local function set_error(code)
+  local msg = security.bridge_error(code)
+  bridge.last_error = ((os.date and os.date("!%H:%M:%S ")) or "") .. msg
+  log.warn("[st_bridge] " .. msg)
 end
 
-local publish_bridge_diag -- forward declaration (push_log publishes immediately)
+local publish_bridge_diag
 local last_log_publish = 0
 
-local last_log_msg
-local function push_log(level, msg)
-  -- log.warn -> log.warn_with: a hub sajat log modulja egymasba hiv, ugyanaz az uzenet ketszer jonne
-  if msg == last_log_msg then return end
-  -- zajszures: a lib minden profilban nem szereplo capability-esemenyt naplozza (pl. Aeotec Notification)
-  if msg:find("but it does not support capability", 1, true) then return end
-  last_log_msg = msg
-  local line = ((os.date and os.date("!%H:%M:%S ")) or "") .. level .. " " .. msg
-  bridge.logs[#bridge.logs + 1] = line:sub(1, 400)
+-- Do not copy upstream message text, tables, arguments or exception details to
+-- retained MQTT diagnostics. Original SmartThings log calls are preserved.
+local function push_log(level)
+  local line = ((os.date and os.date("!%H:%M:%S ")) or "") .. security.log_summary(level)
+  bridge.logs[#bridge.logs + 1] = line
   if #bridge.logs > 10 then table.remove(bridge.logs, 1) end
   if os.time() - last_log_publish >= 2 and publish_bridge_diag then
     last_log_publish = os.time()
@@ -89,18 +87,14 @@ local function push_log(level, msg)
   end
 end
 
--- Mirror the driver's warn/error logs (including errors the dispatcher catches inside
--- capability/zigbee handlers) into the diag topic.
 local function hook_logs()
   for _, name in ipairs({ "error", "warn", "error_with", "warn_with" }) do
     local orig = log[name]
     if type(orig) == "function" then
+      local level = name:find("error", 1, true) and "ERROR" or "WARN"
       pcall(function()
         log[name] = function(...)
-          local args = table.pack(...)
-          local parts = {}
-          for i = (name:find("_with") and 2 or 1), args.n do parts[#parts + 1] = tostring(args[i]) end
-          pcall(push_log, name:gsub("_with", ""):upper(), table.concat(parts, " "))
+          pcall(push_log, level)
           return orig(...)
         end
       end)
@@ -284,7 +278,7 @@ publish_bridge_diag = function()
     events = bridge.events,
     commands = bridge.commands,
     reconnects = m.reconnects,
-    last_error = bridge.last_error ~= "" and bridge.last_error or m.last_error,
+    last_error = bridge.last_error ~= "" and bridge.last_error or security.transport_error(m.last_error),
     last_log = (bridge.logs[#bridge.logs] or ""):sub(1, 250),
     logs = bridge.logs,
     avail = bridge.avail_summary and bridge.avail_summary() or nil,
@@ -384,7 +378,7 @@ local function on_message(topic, payload, retained)
   for _, e in ipairs(bridge.extra) do
     if topic:sub(1, #e.prefix) == e.prefix then
       local ok, err = pcall(e.fn, topic, payload)
-      if not ok then set_error("extra " .. topic .. ": " .. tostring(err)) end
+      if not ok then set_error("extra") end
       return
     end
   end
@@ -411,7 +405,7 @@ local function on_message(topic, payload, retained)
     device.thread:queue_event(function()
       if not current() then return end
       local ok, err = pcall(bridge.driver.handle_capability_command, bridge.driver, device, c, true)
-      if not ok then set_error("command " .. c.capability .. "." .. tostring(c.command) .. ": " .. tostring(err)) end
+      if not ok then set_error("command") end
     end)
   end
   -- Preserve the upstream colour-before-on workaround, but never execute a
@@ -458,7 +452,7 @@ local function broker_from_prefs()
         host = clean(host),
         port = tonumber(p.stbMqttPort) or 1883,
         username = clean(p.stbMqttUser),
-        password = clean(p.stbMqttPass),
+        password = security.clean_password(p.stbMqttPass),
       }
     end
   end
@@ -481,7 +475,7 @@ function bridge.apply_broker()
     return
   end
   o.host, o.port, o.username, o.password = b.host, b.port or 1883, b.username, b.password
-  log.info("[st_bridge] broker set to " .. tostring(b.host) .. ":" .. tostring(o.port))
+  log.info("[st_bridge] broker settings changed")
   m:_drop()
 end
 
@@ -515,10 +509,10 @@ local function hook_device(device)
       end
       bridge.publish_state(self, component.id, cap_id, attr, value)
     end)
-    if not ok then set_error("publish: " .. tostring(perr)) end
+    if not ok then set_error("publish") end
     for _, hook in ipairs(bridge.hooks) do
       local hok, herr = pcall(hook, self, component.id, cap_id, attr, value, prev)
-      if not hok then set_error("hook: " .. tostring(herr)) end
+      if not hok then set_error("hook") end
     end
     return event, err
   end)
@@ -546,7 +540,7 @@ function bridge.attach(driver)
   dispatcher.dispatch = function(self, drv, device, event, ...)
     if event == "init" or event == "added" then
       local ok, err = pcall(hook_device, device)
-      if not ok then set_error("hook: " .. tostring(err)) end
+      if not ok then set_error("hook") end
     end
     local ret = table.pack(orig_dispatch(self, drv, device, event, ...))
     if event == "infoChanged" then
@@ -584,9 +578,9 @@ function bridge.attach(driver)
   driver:call_on_schedule(60, function() pcall(publish_bridge_diag) end, "st_bridge diag")
   driver:call_on_schedule(AVAIL_CHECK_S, function()
     local ok, err = pcall(bridge.check_availability)
-    if not ok then set_error("availability: " .. tostring(err)) end
+    if not ok then set_error("availability") end
   end, "st_bridge availability")
-  log.info("[st_bridge] attached to " .. bridge.driver_name .. ", broker " .. tostring(b.host or "(from device settings)"))
+  log.info("[st_bridge] attached to " .. bridge.driver_name)
 end
 
 return bridge
