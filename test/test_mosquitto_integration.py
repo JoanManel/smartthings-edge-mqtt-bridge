@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 from generate_acl import generate
@@ -115,12 +116,11 @@ class Client:
 class MosquittoTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for exe in ("mosquitto", "mosquitto_passwd", "lua5.3", "lua5.4"):
+        cls.image = os.environ.get("MOSQUITTO_TEST_IMAGE")
+        for exe in ("docker" if cls.image else "mosquitto", "mosquitto_passwd", "lua5.3", "lua5.4"):
             if not shutil.which(exe):
                 raise RuntimeError(f"Required integration dependency missing: {exe}")
-        # Ubuntu's packaged broker may be confined to /etc/mosquitto by AppArmor.
-        # CI supplies an isolated, disposable parent there; local runs default to /tmp.
-        cls.temp = tempfile.TemporaryDirectory(dir=os.environ.get('MOSQUITTO_TEST_ROOT'))
+        cls.temp = tempfile.TemporaryDirectory(dir=os.environ.get("MOSQUITTO_TEST_ROOT"))
         cls.addClassCleanup(cls.temp.cleanup)
         root = pathlib.Path(cls.temp.name)
         # These fixtures contain only public synthetic credentials. The broker may
@@ -146,16 +146,30 @@ class MosquittoTest(unittest.TestCase):
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
         conf = root / "mosquitto.conf"
-        conf.write_text(f"listener {cls.port} 127.0.0.1\nallow_anonymous false\n"
-                        f"password_file {pw}\nacl_file {acl}\npersistence false\n")
+        if cls.image:
+            conf.write_text("listener 1883 0.0.0.0\nallow_anonymous false\n"
+                            "password_file /fixtures/passwords\nacl_file /fixtures/acl\npersistence false\n")
+        else:
+            conf.write_text(f"listener {cls.port} 127.0.0.1\nallow_anonymous false\n"
+                            f"password_file {pw}\nacl_file {acl}\npersistence false\n")
         for fixture in (pw, acl, conf):
             fixture.chmod(0o644)
         cls.log = (root / "broker.log").open("w+")
         cls.addClassCleanup(cls.log.close)
-        cls.broker = subprocess.Popen(["mosquitto", "-c", str(conf), "-v"],
-                                      stdout=cls.log, stderr=subprocess.STDOUT)
+        cls.container = None
+        if cls.image:
+            cls.container = "bridge-ci-" + uuid.uuid4().hex
+            command = ["docker", "run", "--rm", "--name", cls.container,
+                       "--user", "1883:1883", "--cap-drop", "ALL",
+                       "--security-opt", "no-new-privileges", "--read-only",
+                       "-p", f"127.0.0.1:{cls.port}:1883",
+                       "--mount", f"type=bind,source={root},target=/fixtures,readonly",
+                       "--entrypoint", "mosquitto", cls.image, "-c", "/fixtures/mosquitto.conf", "-v"]
+        else:
+            command = ["mosquitto", "-c", str(conf), "-v"]
+        cls.broker = subprocess.Popen(command, stdout=cls.log, stderr=subprocess.STDOUT)
         cls.addClassCleanup(cls.stop_broker)
-        for _ in range(100):
+        for _ in range(400):
             if cls.broker.poll() is not None:
                 cls.log.seek(0)
                 raise RuntimeError(cls.log.read())
@@ -169,6 +183,9 @@ class MosquittoTest(unittest.TestCase):
 
     @classmethod
     def stop_broker(cls):
+        if cls.container:
+            subprocess.run(["docker", "rm", "-f", cls.container], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False, timeout=15)
         if cls.broker.poll() is None:
             cls.broker.terminate()
             try:
