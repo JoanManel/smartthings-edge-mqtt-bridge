@@ -44,4 +44,12 @@ jobs:
         run: python3 -m unittest discover -s test -p 'test_generate_acl.py' -v
       - name: Real isolated Mosquitto and LuaSocket transport
         if: ${{ !cancelled() }}
-        run: python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
+        run: |
+          set -euo pipefail
+          # Keep the packaged broker's security confinement intact. A unique
+          # directory outside conf.d cannot affect the system broker.
+          fixture_root="$(sudo mktemp -d /etc/mosquitto/bridge-ci.XXXXXXXX)"
+          trap 'sudo rm -rf -- "$fixture_root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$fixture_root"
+          chmod 755 "$fixture_root"
+          MOSQUITTO_TEST_ROOT="$fixture_root" python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v

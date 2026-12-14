@@ -1,5 +1,5 @@
 """Real, local-only Mosquitto tests. All accounts and device IDs are synthetic."""
-import contextlib
+import os
 import pathlib
 import shutil
 import socket
@@ -118,9 +118,14 @@ class MosquittoTest(unittest.TestCase):
         for exe in ("mosquitto", "mosquitto_passwd", "lua5.3", "lua5.4"):
             if not shutil.which(exe):
                 raise RuntimeError(f"Required integration dependency missing: {exe}")
-        cls.temp = tempfile.TemporaryDirectory()
+        # Ubuntu's packaged broker may be confined to /etc/mosquitto by AppArmor.
+        # CI supplies an isolated, disposable parent there; local runs default to /tmp.
+        cls.temp = tempfile.TemporaryDirectory(dir=os.environ.get('MOSQUITTO_TEST_ROOT'))
         cls.addClassCleanup(cls.temp.cleanup)
         root = pathlib.Path(cls.temp.name)
+        # These fixtures contain only public synthetic credentials. The broker may
+        # drop privileges; allow it to traverse and read only this fixture tree.
+        root.chmod(0o755)
         pw = root / "passwords"
         for i, (user, password) in enumerate((
             ("observer", "ci-observer-password"),
@@ -143,6 +148,8 @@ class MosquittoTest(unittest.TestCase):
         conf = root / "mosquitto.conf"
         conf.write_text(f"listener {cls.port} 127.0.0.1\nallow_anonymous false\n"
                         f"password_file {pw}\nacl_file {acl}\npersistence false\n")
+        for fixture in (pw, acl, conf):
+            fixture.chmod(0o644)
         cls.log = (root / "broker.log").open("w+")
         cls.addClassCleanup(cls.log.close)
         cls.broker = subprocess.Popen(["mosquitto", "-c", str(conf), "-v"],
