@@ -16,6 +16,7 @@ local json = require "st.json"
 local cosock = require "cosock"
 local Mqtt = require "st_bridge_mqtt"
 local ha = require "st_bridge_ha"
+local health = require "st_bridge_health"
 local cfg = require "st_bridge_config"
 
 local bridge = {
@@ -23,6 +24,9 @@ local bridge = {
   pending_colour = {}, -- device -> component -> delayed colour request token
   session_generation = 0,
   topics = {},    -- device_id -> list of retained discovery topics
+  obsolete_topics = {}, -- still-owned profile tombstones, replay on discovery
+  cleanup_pending = {}, -- removed while offline; manual cleanup, no blind replay
+  last_event = {}, -- per-device actual emitted event timestamp, not cache replay
   started = os.time(),
   events = 0,
   commands = 0,
@@ -132,18 +136,14 @@ local function root_id(device)
   return device.id
 end
 
-local function tracked(device)
-  if device.network_type ~= "DEVICE_ZIGBEE" and device.network_type ~= "DEVICE_ZWAVE" then return false end
-  local switch = false
-  for _, comp in pairs(device.profile.components) do
-    for _, cap in pairs(comp.capabilities) do
-      if cap.id == "battery" then return false end
-      if cap.id == "switch" then switch = true end
-    end
+local tracked = health.tracked
+
+local function publish_last_event(device)
+  local m = bridge.mqtt
+  local stamp = bridge.last_event[device.id]
+  if m and m.connected and stamp and os.date and health.is_physical(device) then
+    m:publish(STATE .. "/" .. device.id .. "/last_event", health.timestamp(stamp), true)
   end
-  -- only switches / plugs / lamps: they always answer an OnOff / SwitchBinary read. Covers and
-  -- sensors may not (e.g. Tuya blinds neither report periodically nor answer a refresh).
-  return switch
 end
 
 local function publish_availability(device)
@@ -165,7 +165,9 @@ end
 
 local function seen(device)
   local now = os.time()
+  bridge.last_event[device.id] = now
   bridge.last_seen[device.id] = now
+  publish_last_event(device)
   local root = root_id(device)
   bridge.last_seen[root] = now
   if bridge.offline[root] then set_offline(root, false) end
@@ -178,12 +180,12 @@ function bridge.avail_summary()
     if tracked(d) then
       tracked_n = tracked_n + 1
       if bridge.offline[id] then off[#off + 1] = tostring(d.label) end
-      silent[#silent + 1] = { s = now - (bridge.last_seen[id] or now), l = tostring(d.label) }
+      silent[#silent + 1] = { s = bridge.last_seen[id] and math.max(0, now - bridge.last_seen[id]) or -1, l = tostring(d.label) }
     end
   end
   table.sort(silent, function(a, b) return a.s > b.s end)
   local top = {}
-  for i = 1, math.min(3, #silent) do top[i] = silent[i].l .. ":" .. silent[i].s end
+  for i = 1, math.min(3, #silent) do top[i] = silent[i].l .. ":" .. (silent[i].s < 0 and "unobserved" or tostring(silent[i].s)) end
   table.sort(off)
   return { tracked = tracked_n, offline = off, silent = top, checks = bridge.avail_checks or 0 }
 end
@@ -193,12 +195,13 @@ function bridge.check_availability()
   local now = os.time()
   for id, device in pairs(bridge.devices) do
     if tracked(device) then
-      local silent = now - (bridge.last_seen[id] or now)
-      if silent >= AVAIL_OFFLINE_S then
-        set_offline(id, true)
-      elseif silent >= AVAIL_PROBE_S and now - (bridge.probed[id] or 0) >= AVAIL_PROBE_S then
+      local offline, due = health.evaluate(now, bridge.last_seen[id], bridge.probed[id],
+        AVAIL_PROBE_S, AVAIL_OFFLINE_S)
+      set_offline(id, offline)
+      if due then
         bridge.probed[id] = now
         device.thread:queue_event(function()
+          if bridge.devices[id] ~= device or not tracked(device) then return end
           pcall(bridge.driver.handle_capability_command, bridge.driver, device,
             { component = "main", capability = "refresh", command = "refresh", args = {} }, true)
         end)
@@ -229,21 +232,35 @@ local function publish_discovery(device)
     via = bridge.bridge_id,
   })
   local topics = {}
-  for _, c in ipairs(configs) do
-    m:publish(c.topic, ha.encode(json, c.payload), true)
-    topics[#topics + 1] = c.topic
-  end
-  bridge.topics[device.id] = topics
-  publish_availability(device)
+  for _, c in ipairs(configs) do topics[#topics + 1] = c.topic end
+  local id = device.id
+  local obsolete = health.reconcile(bridge.topics[id], topics, bridge.obsolete_topics[id])
+  bridge.obsolete_topics[id] = obsolete
+  bridge.topics[id] = topics
+  for topic in pairs(obsolete) do m:publish(topic, "", true) end
+  for _, c in ipairs(configs) do m:publish(c.topic, ha.encode(json, c.payload), true) end
+  bridge.cleanup_pending[id] = nil -- this device is assigned here again
   publish_current_state(device)
+  publish_last_event(device)
+  publish_availability(device)
 end
 
 local function remove_discovery(device_id)
   local m = bridge.mqtt
-  for _, t in ipairs(bridge.topics[device_id] or {}) do
-    if m and m.connected then m:publish(t, "", true) end
+  local stale = health.reconcile(bridge.topics[device_id], {}, bridge.obsolete_topics[device_id])
+  local pending = false
+  for t in pairs(stale) do
+    if not (m and m.connected and m:publish(t, "", true)) then pending = true end
   end
-  bridge.topics[device_id] = nil
+  -- Another bridged driver may take the same discovery IDs after reassignment.
+  -- Never blindly replay a removed device's tombstones on reconnect.
+  if pending then
+    bridge.cleanup_pending[device_id] = true
+    bridge.obsolete_topics[device_id] = stale
+  else
+    bridge.cleanup_pending[device_id] = nil
+    bridge.topics[device_id], bridge.obsolete_topics[device_id] = nil, nil
+  end
 end
 
 publish_bridge_diag = function()
@@ -255,8 +272,12 @@ publish_bridge_diag = function()
     labels[#labels + 1] = tostring(d.label or id)
   end
   table.sort(labels)
+  local cleanup = {}
+  for id in pairs(bridge.cleanup_pending) do cleanup[#cleanup + 1] = id end
+  table.sort(cleanup)
   m:publish(bridge.diag_topic, json.encode({
     labels = labels,
+    cleanup_pending = cleanup,
     uptime_s = os.time() - bridge.started,
     memory_kb = math.floor(collectgarbage("count")),
     devices = count,
@@ -466,7 +487,12 @@ end
 
 local function hook_device(device)
   bridge.devices[device.id] = device
-  bridge.last_seen[device.id] = bridge.last_seen[device.id] or os.time() -- grace period after (re)start
+  -- Cached attributes are not evidence of a recent event after driver restart.
+  if tracked(device) then
+    local offline = health.evaluate(os.time(), bridge.last_seen[device.id], bridge.probed[device.id],
+      AVAIL_PROBE_S, AVAIL_OFFLINE_S)
+    bridge.offline[device.id] = offline or nil
+  end
   if device:get_field("st_bridge_hooked") then return end
   device:set_field("st_bridge_hooked", true)
 
@@ -524,11 +550,19 @@ function bridge.attach(driver)
     end
     local ret = table.pack(orig_dispatch(self, drv, device, event, ...))
     if event == "infoChanged" then
+      if tracked(device) then
+        local offline = health.evaluate(os.time(), bridge.last_seen[device.id], bridge.probed[device.id],
+          AVAIL_PROBE_S, AVAIL_OFFLINE_S)
+        set_offline(device.id, offline)
+      elseif bridge.offline[device.id] then
+        set_offline(device.id, false)
+      end
       pcall(publish_discovery, device) -- label / profile may have changed
     elseif event == "removed" then
       pcall(remove_discovery, device.id)
       bridge.devices[device.id] = nil
       bridge.pending_colour[device.id] = nil
+      bridge.last_event[device.id] = nil
       bridge.last_seen[device.id], bridge.probed[device.id], bridge.offline[device.id] = nil, nil, nil
     end
     if event == "init" or event == "added" or event == "infoChanged" or event == "removed" then

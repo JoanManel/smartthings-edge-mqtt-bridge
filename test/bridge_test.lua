@@ -331,7 +331,20 @@ local lan = new_device("lan-1", "STHM", { "switch" })
 lan.network_type = "DEVICE_LAN"
 for _, d in ipairs({ plug, child, sensor, blind, lan }) do driver.lifecycle_dispatcher:dispatch(driver, d, "init") end
 pubs = publishes()
-assert(find(pubs, "stb/plug-1/availability").payload == "online" and find(pubs, "stb/plug-1/availability").retain)
+assert(find(pubs, "stb/plug-1/availability").payload == "offline" and find(pubs, "stb/plug-1/availability").retain)
+local last_cfg = json.decode(find(pubs, "homeassistant/sensor/stb_plug-1_main_last_event/config").payload)
+assert(last_cfg.device_class == "timestamp" and last_cfg.availability_topic == bridge.status_topic)
+assert(not find(pubs, "stb/plug-1/last_event"), "invented timestamp from cache")
+-- First check requests a refresh even before the initial 10-minute silence interval.
+handled = {}
+bridge.check_availability()
+assert(#handled == 1 and handled[1].capability == "refresh", "initial refresh missing")
+-- A real driver event (not cache replay) brings the plug online.
+plug:emit_component_event(plug.profile.components.main,
+  { capability = { ID = "switch" }, attribute = { NAME = "switch" }, value = { value = "off" } })
+local initial = publishes()
+assert(find(initial, "stb/plug-1/availability").payload == "online")
+assert(find(initial, "stb/plug-1/last_event").payload == os.date("!%Y-%m-%dT%H:%M:%SZ", now))
 local pcfg = json.decode(find(pubs, "homeassistant/switch/stb_plug-1_main_switch/config").payload)
 assert(pcfg.availability_mode == "all" and #pcfg.availability == 2, "availability list")
 assert(pcfg.availability[2].topic == "stb/plug-1/availability" and pcfg.availability_topic == nil)
@@ -351,6 +364,10 @@ assert(avail(pubs, "sens-1") == nil and avail(pubs, "lan-1") == nil, "battery / 
 assert(avail(pubs, "cov-1") == nil, "covers are not tracked (may not answer a refresh)")
 bridge.check_availability()
 assert(avail(publishes(), "plug-1") == nil, "offline published once")
+local probes_before = #handled
+now = now + 600; bridge.check_availability()
+assert(#handled == probes_before + 1, "offline device must keep being probed")
+publishes()
 -- discovery after reconnect keeps it offline
 msg("homeassistant/status", "online")
 assert(avail(publishes(), "plug-1") == "offline", "rediscovery keeps offline")
@@ -361,6 +378,21 @@ pubs = publishes()
 assert(avail(pubs, "plug-1") == "online" and avail(pubs, "child-1") == "online", "back online")
 now = now + 5000; bridge.check_availability()
 assert(avail(publishes(), "sens-1") == nil, "battery device never offline")
+sensor:emit_component_event(sensor.profile.components.main,
+  { capability = { ID = "contactSensor" }, attribute = { NAME = "contact" }, value = { value = "open" } })
+assert(find(publishes(), "stb/sens-1/last_event"), "battery observation missing")
+-- A capability removed from a still-assigned profile gets a tombstone on rediscovery.
+local old_battery = "homeassistant/sensor/stb_sens-1_main_battery/config"
+sensor.profile.components.main.capabilities = { { id = "contactSensor" } }
+driver.lifecycle_dispatcher:dispatch(driver, sensor, "infoChanged")
+assert(find(publishes(), old_battery).payload == "", "obsolete discovery not cleared")
+-- An offline removal is recorded, not blindly replayed after possible reassignment.
+bridge.mqtt.connected = false
+driver.lifecycle_dispatcher:dispatch(driver, sensor, "removed")
+assert(bridge.cleanup_pending["sens-1"], "offline cleanup not recorded")
+bridge.mqtt.connected = true
+msg("homeassistant/status", "online")
+assert(not find(publishes(), old_battery), "removed device tombstone replayed")
 os.time = real_time
 
 -- Retained / malformed / unsupported commands must never dispatch.
