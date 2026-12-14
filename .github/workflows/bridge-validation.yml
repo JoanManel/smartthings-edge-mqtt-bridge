@@ -46,5 +46,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          docker pull eclipse-mosquitto:2.0.22
-          MOSQUITTO_TEST_IMAGE=eclipse-mosquitto:2.0.22 python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
+          docker pull eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+          MOSQUITTO_TEST_IMAGE=eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279 python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
+      - name: Build pinned public pilot driver source
+        run: python3 scripts/build_pilot.py
+      - name: Upload source candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zigbee-switch-mqtt-source
+          path: build/pilot/zigbee-switch-mqtt-source.zip
+          if-no-files-found: error
+          retention-days: 7

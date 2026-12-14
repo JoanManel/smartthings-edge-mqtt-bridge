@@ -152,7 +152,7 @@ def main(argv):
     print(f"  driver valtozo: {r.group(2)}, native-flag patch: {patched_native} fajl, sajat patch: {patched} lepes, kulcs: {key or pkg}")
 
 
-PUBLIC_REPO = "https://github.com/patyiandras/smartthings-edge-mqtt-bridge"
+PUBLIC_REPO = "https://github.com/JoanManel/smartthings-edge-mqtt-bridge"
 
 
 def public_metadata(cfg_text, src):

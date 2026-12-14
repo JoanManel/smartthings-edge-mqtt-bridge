@@ -49,3 +49,9 @@ No changes to the existing hub or live broker are made by this branch. No GitHub
 ## CI validation (phase 5)
 
 Added Ubuntu CI for the complete repository regression suite and isolated Mosquitto integration. See `docs/validation.md`. CI execution status must be checked before approval; no live deployment.
+
+## Real broker CI and pinned pilot source (phase 5/6)
+
+CI run [49418778687](https://github.com/JoanManel/smartthings-edge-mqtt-bridge/actions/runs/49418778687), commit `50986b66d45d4e72187d5ea5ab8c7a6accdb8405`, succeeded: nine Lua suites in each runtime (5.3 and 5.4), eight Python ACL tests, and three real Mosquitto integration tests (LuaSocket sessions in both Lua versions). The packaged Ubuntu broker could not open fixture configuration; an isolated read-only non-root Mosquitto 2.0.22 container solved this. The observed image digest is now pinned. This validates software fixtures and actual TCP/ACL behavior, not Edge scheduling or radio behavior.
+
+The first public pilot source build is pinned to official SmartThings revision `1da459b630365d5343897b3e16e99c86b777c238` and is limited to zigbee-switch. See `docs/pilot.md`. Build CI and exact home device fingerprint/profile verification remain gates. No installation or merge performed.
