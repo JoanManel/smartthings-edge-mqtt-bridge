@@ -20,3 +20,5 @@ The broker readiness check now requires an authenticated MQTT CONNECT and PINGRE
 ## Official CLI packaging gate
 
 The first source candidate passed PyYAML checks but SmartThings CLI 3.0.1 rejected seven under-indented continuation lines in the upstream Inovelli `inovelli-vzm30-sn.yml` profile. The Zigbee Switch patch corrects only those seven lines, with exact-match replacements; no capability or fingerprint is changed. CI now downloads the checksum-pinned official Linux CLI, runs `--build-only` (no authentication or upload), checks the resulting ZIP, and publishes both source and Edge package only after success. This gate was missing from the first source build; physical model verification and deployment remain separate.
+
+The official CLI gate reproduced the same error in `inovelli-vzm31-sn.yml`. Inspection of all three Inovelli profiles at the pinned upstream revision found seven under-indented description lines in each of `vzm30`, `vzm31`, and `vzm32`. All 21 lines are now covered by exact-match patches (including contextual replacements for duplicate description lines). The complete official CLI packaging result is the acceptance gate.
