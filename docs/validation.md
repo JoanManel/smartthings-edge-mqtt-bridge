@@ -16,3 +16,7 @@ No live Mosquitto configuration, production credentials or network addresses are
 CI uses an isolated Eclipse Mosquitto 2.0.22 container, with a read-only synthetic fixture mount, non-root UID, no Linux capabilities and loopback-only host port. This avoids host-package profile restrictions without changing AppArmor or the system broker. To reproduce this mode locally, pull the image and set `MOSQUITTO_TEST_IMAGE=eclipse-mosquitto:2.0.22` for the integration test. The image tag is versioned, not digest-pinned.
 
 The broker readiness check now requires an authenticated MQTT CONNECT and PINGRESP, not only an open TCP port. The container's synthetic broker log is printed at cleanup. Build verification runs even if another test fails, but artifact publication still requires a successful job.
+
+## Official CLI packaging gate
+
+The first source candidate passed PyYAML checks but SmartThings CLI 3.0.1 rejected seven under-indented continuation lines in the upstream Inovelli `inovelli-vzm30-sn.yml` profile. The Zigbee Switch patch corrects only those seven lines, with exact-match replacements; no capability or fingerprint is changed. CI now downloads the checksum-pinned official Linux CLI, runs `--build-only` (no authentication or upload), checks the resulting ZIP, and publishes both source and Edge package only after success. This gate was missing from the first source build; physical model verification and deployment remain separate.

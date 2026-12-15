@@ -1,0 +1,39 @@
+{
+  "ops": [
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  Default=25 (2500ms or 2.5s)\"\n",
+      "new": "\n      Default=25 (2500ms or 2.5s)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n",
+      "new": "\n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  (i.e 25 = 2500ms or 2.5s) Default=0\"\n",
+      "new": "\n      (i.e 25 = 2500ms or 2.5s) Default=0\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n",
+      "new": "\n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  0=Off\n",
+      "new": "\n      0=Off\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  1-100=Set Level\n",
+      "new": "\n      1-100=Set Level\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  101=Use previous level.\"\n",
+      "new": "\n      101=Use previous level.\"\n"
+    }
+  ]
+}

@@ -51,10 +51,23 @@ jobs:
       - name: Build pinned public pilot driver source
         if: ${{ !cancelled() }}
         run: python3 scripts/build_pilot.py
+      - name: Package pilot using official SmartThings CLI 3.0.1 (offline)
+        run: |
+          set -euo pipefail
+          cli_dir="$(mktemp -d)"
+          curl --fail --location --silent --show-error 'https://github.com/SmartThingsCommunity/smartthings-cli/releases/download/%40smartthings/cli%403.0.1/smartthings-linux-x64.tgz' -o "$cli_dir/cli.tgz"
+          echo "0d5d870f161e07cf04767681c37d5738404bf50a22ea79643744037218d36cae  $cli_dir/cli.tgz" | sha256sum -c -
+          tar -xzf "$cli_dir/cli.tgz" -C "$cli_dir"
+          "$cli_dir/smartthings" --version
+          "$cli_dir/smartthings" edge:drivers:package build/public/zigbee-switch-mqtt --build-only build/pilot/zigbee-switch-mqtt-edge.zip
+          unzip -t build/pilot/zigbee-switch-mqtt-edge.zip
+          sha256sum build/pilot/zigbee-switch-mqtt-edge.zip
       - name: Upload source candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zigbee-switch-mqtt-source
-          path: build/pilot/zigbee-switch-mqtt-source.zip
+          path: |
+            build/pilot/zigbee-switch-mqtt-source.zip
+            build/pilot/zigbee-switch-mqtt-edge.zip
           if-no-files-found: error
           retention-days: 7
