@@ -35,6 +35,18 @@ class ACLTest(unittest.TestCase):
         self.assertIn(f"topic write homeassistant/sensor/stb_{B}_main_battery/config", button)
         self.assertNotIn("topic read stbc/", button)
 
+    def test_motion_profile(self):
+        acl = generate({"drivers": [{"username": "bridge_motion", "bridge_key": "zigbee-motion-sensor-mqtt",
+            "devices": [{"id": A, "components": {"main": ["motionSensor", "battery", "firmwareUpdate", "refresh"]}}]}]})
+        self.assertIn(f"topic write homeassistant/binary_sensor/stb_{A}_main_motion/config", acl)
+        self.assertIn(f"topic write homeassistant/sensor/stb_{A}_main_battery/config", acl)
+        self.assertIn(f"topic write homeassistant/sensor/stb_{A}_main_last_event/config", acl)
+        self.assertIn(f"topic write homeassistant/button/stb_{A}_main_refresh/config", acl)
+        self.assertIn(f"topic read stbc/{A}/main/refresh/cmd", acl)
+        self.assertIn("topic write stb/_bridge/zigbee-motion-sensor-mqtt/status", acl)
+        self.assertNotIn("firmwareUpdate", acl)
+        self.assertNotIn("switch/cmd", acl)
+
     def test_no_broad_discovery_or_command_permissions(self):
         acl = generate(manifest())
         for invalid in ("topic write homeassistant/#", "topic read stbc/#", "topic write stbc/", "topic readwrite", "topic write #", "topic read #", "topic write smartthings/#"):

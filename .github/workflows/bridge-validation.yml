@@ -50,7 +50,9 @@ jobs:
           MOSQUITTO_TEST_IMAGE=eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279 python3 -m unittest discover -s test -p 'test_mosquitto_integration.py' -v
       - name: Build pinned public pilot driver source
         if: ${{ !cancelled() }}
-        run: python3 scripts/build_pilot.py
+        run: |
+          python3 scripts/build_pilot.py switch
+          python3 scripts/build_pilot.py motion
       - name: Package pilot using official SmartThings CLI 3.0.1 (offline)
         run: |
           set -euo pipefail
@@ -59,9 +61,11 @@ jobs:
           echo "0d5d870f161e07cf04767681c37d5738404bf50a22ea79643744037218d36cae  $cli_dir/cli.tgz" | sha256sum -c -
           tar -xzf "$cli_dir/cli.tgz" -C "$cli_dir"
           "$cli_dir/smartthings" --version
-          "$cli_dir/smartthings" edge:drivers:package build/public/zigbee-switch-mqtt --build-only build/pilot/zigbee-switch-mqtt-edge.zip
-          unzip -t build/pilot/zigbee-switch-mqtt-edge.zip
-          sha256sum build/pilot/zigbee-switch-mqtt-edge.zip
+          for key in zigbee-switch-mqtt zigbee-motion-sensor-mqtt; do
+            "$cli_dir/smartthings" edge:drivers:package "build/public/$key" --build-only "build/pilot/$key-edge.zip"
+            unzip -t "build/pilot/$key-edge.zip"
+            sha256sum "build/pilot/$key-edge.zip"
+          done
       - name: Upload source candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -69,5 +73,14 @@ jobs:
           path: |
             build/pilot/zigbee-switch-mqtt-source.zip
             build/pilot/zigbee-switch-mqtt-edge.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload motion source candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zigbee-motion-sensor-mqtt-source
+          path: |
+            build/pilot/zigbee-motion-sensor-mqtt-source.zip
+            build/pilot/zigbee-motion-sensor-mqtt-edge.zip
           if-no-files-found: error
           retention-days: 7

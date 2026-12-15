@@ -327,17 +327,24 @@ child.parent_device_id = "plug-1"
 local sensor = new_device("sens-1", "Door", { "contactSensor", "battery" })
 sensor.network_type = "DEVICE_ZIGBEE"
 sensor.parent_device_id = "hub-1"
+local ikea_motion = new_device("motion-1", "IKEA Motion", { "motionSensor", "battery", "firmwareUpdate", "refresh" })
+ikea_motion.network_type = "DEVICE_ZIGBEE"
+ikea_motion.parent_device_id = "hub-1"
 local blind = new_device("cov-1", "Terrace door shutter", { "windowShade", "refresh" })
 blind.network_type = "DEVICE_ZIGBEE"
 blind.parent_device_id = "hub-1"
 local lan = new_device("lan-1", "STHM", { "switch" })
 lan.network_type = "DEVICE_LAN"
-for _, d in ipairs({ plug, child, sensor, blind, lan }) do driver.lifecycle_dispatcher:dispatch(driver, d, "init") end
+for _, d in ipairs({ plug, child, sensor, ikea_motion, blind, lan }) do driver.lifecycle_dispatcher:dispatch(driver, d, "init") end
 pubs = publishes()
 assert(find(pubs, "stb/plug-1/availability").payload == "offline" and find(pubs, "stb/plug-1/availability").retain)
 local last_cfg = json.decode(find(pubs, "homeassistant/sensor/stb_plug-1_main_last_event/config").payload)
 assert(last_cfg.device_class == "timestamp" and last_cfg.availability_topic == bridge.status_topic)
 assert(not find(pubs, "stb/plug-1/last_event"), "invented timestamp from cache")
+assert(find(pubs, "stb/motion-1/availability").payload == "online", "sleeping sensor unavailable at init")
+assert(find(pubs, "homeassistant/binary_sensor/stb_motion-1_main_motion/config"), "motion discovery missing")
+assert(find(pubs, "homeassistant/sensor/stb_motion-1_main_battery/config"), "battery discovery missing")
+assert(find(pubs, "homeassistant/button/stb_motion-1_main_refresh/config"), "motion refresh discovery missing")
 -- First check requests a refresh immediately for an unobserved device.
 handled = {}
 bridge.check_availability()
@@ -366,6 +373,7 @@ pubs = publishes()
 assert(avail(pubs, "plug-1") == "offline" and avail(pubs, "child-1") == "offline", "offline incl. child")
 assert(avail(pubs, "sens-1") == nil and avail(pubs, "lan-1") == nil, "battery / LAN devices untouched")
 assert(avail(pubs, "cov-1") == nil, "covers are not tracked (may not answer a refresh)")
+assert(avail(pubs, "motion-1") == nil and bridge.probed["motion-1"] == nil, "sleeping motion sensor must not be probed")
 bridge.check_availability()
 assert(avail(publishes(), "plug-1") == nil, "offline published once")
 local probes_before = #handled
@@ -385,6 +393,24 @@ assert(avail(publishes(), "sens-1") == nil, "battery device never offline")
 sensor:emit_component_event(sensor.profile.components.main,
   { capability = { ID = "contactSensor" }, attribute = { NAME = "contact" }, value = { value = "open" } })
 assert(find(publishes(), "stb/sens-1/last_event"), "battery observation missing")
+-- IKEA active and timer-generated inactive events both go through the normal event hook.
+for _, value in ipairs({"active", "inactive"}) do
+  ikea_motion:emit_component_event(ikea_motion.profile.components.main,
+    { capability = { ID = "motionSensor" }, attribute = { NAME = "motion" }, value = { value = value } })
+  local observed = publishes()
+  local motion_state = find(observed, "stb/motion-1/main/motionSensor/motion")
+  assert(motion_state and motion_state.retain and motion_state.payload == value, "wrong IKEA motion state")
+  assert(find(observed, "stb/motion-1/last_event"), "motion timestamp missing")
+end
+ikea_motion:emit_component_event(ikea_motion.profile.components.main,
+  { capability = { ID = "battery" }, attribute = { NAME = "battery" }, value = { value = 89 } })
+local battery_state = find(publishes(), "stb/motion-1/main/battery/battery")
+assert(battery_state and battery_state.retain and battery_state.payload == "89", "wrong battery state")
+assert(not bridge.probed["motion-1"] and not bridge.offline["motion-1"], "sleeping sensor polled or offline")
+local before_manual = #handled
+msg("stbc/motion-1/main/refresh/cmd", "refresh")
+assert(#handled == before_manual + 1 and handled[#handled].capability == "refresh", "manual motion refresh missing")
+publishes()
 -- A capability removed from a still-assigned profile gets a tombstone on rediscovery.
 local old_battery = "homeassistant/sensor/stb_sens-1_main_battery/config"
 sensor.profile.components.main.capabilities = { { id = "contactSensor" } }

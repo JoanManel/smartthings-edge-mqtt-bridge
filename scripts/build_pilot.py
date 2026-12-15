@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build a public, credential-free source candidate for one Zigbee light driver."""
+"""Build a pinned public, credential-free Zigbee pilot driver candidate."""
+import argparse
 import hashlib
 import json
 import pathlib
@@ -13,9 +14,7 @@ import zipfile
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-LOCK = json.loads((ROOT / "pilot-lock.json").read_text())
-UPSTREAM = LOCK["upstream"]
-KEY = LOCK["package_key"]
+LOCKS = {"switch": "pilot-lock.json", "motion": "pilot-motion-lock.json"}
 
 
 def run(*args, cwd=ROOT):
@@ -32,6 +31,11 @@ def require(condition, message):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("driver", choices=LOCKS, nargs="?", default="switch")
+    args = parser.parse_args()
+    lock = json.loads((ROOT / LOCKS[args.driver]).read_text())
+    UPSTREAM, KEY = lock["upstream"], lock["package_key"]
     with tempfile.TemporaryDirectory(prefix="bridge-pilot-") as directory:
         tmp = pathlib.Path(directory)
         checkout = tmp / "SmartThingsEdgeDrivers"
@@ -70,6 +74,22 @@ def main():
             names = [p.get("name") for p in profile.get("preferences", []) if isinstance(p, dict)]
             require(all(names.count(p) == 1 for p in ("stbMqttHost", "stbMqttPort",
                     "stbMqttUser", "stbMqttPass")), "broker preferences missing or duplicated: " + path.name)
+        if args.driver == "motion":
+            # Preserve the exact IKEA-specific radio, binding, reporting and timer logic.
+            for path in sorted((src / "src" / "ikea").rglob("*.lua")):
+                require(path.read_bytes() == (out / path.relative_to(src)).read_bytes(),
+                        "IKEA motion subdriver changed: " + path.name)
+            fingerprint = next((f for f in yaml.safe_load((out / "fingerprints.yml").read_text())["zigbeeManufacturer"]
+                                if f["id"] == "ikea/motion"), None)
+            require(fingerprint is not None and fingerprint["manufacturer"] == "IKEA of Sweden"
+                    and fingerprint["model"] == "TRADFRI motion sensor"
+                    and fingerprint["deviceProfileName"] == "motion-battery",
+                    "unexpected IKEA motion fingerprint")
+            profile = yaml.safe_load((out / "profiles" / "motion-battery.yml").read_text())
+            require(profile["components"] == yaml.safe_load((src / "profiles" / "motion-battery.yml").read_text())["components"],
+                    "motion profile components changed")
+            require({c["id"] for c in profile["components"][0]["capabilities"]}
+                    == {"motionSensor", "battery", "firmwareUpdate", "refresh"}, "motion capabilities changed")
         for path in sorted(out.rglob("*.lua")):
             require(not re.search(r'native_capability_(?:cmds|attrs)_enabled\s*=\s*true', path.read_text()),
                     "native bypass enabled: " + str(path))

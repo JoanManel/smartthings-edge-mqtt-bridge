@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "https://github.com/SmartThingsCommunity/SmartThingsEdgeDrivers.git",
+    "commit": "1da459b630365d5343897b3e16e99c86b777c238",
+    "driver_path": "drivers/SmartThings/zigbee-motion-sensor"
+  },
+  "package_key": "zigbee-motion-sensor-mqtt"
+}
