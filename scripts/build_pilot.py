@@ -14,7 +14,7 @@ import zipfile
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-LOCKS = {"switch": "pilot-lock.json", "motion": "pilot-motion-lock.json"}
+LOCKS = {"switch": "pilot-lock.json", "motion": "pilot-motion-lock.json", "styrbar": "pilot-styrbar-lock.json"}
 
 
 def run(*args, cwd=ROOT):
@@ -38,7 +38,7 @@ def main():
     UPSTREAM, KEY = lock["upstream"], lock["package_key"]
     with tempfile.TemporaryDirectory(prefix="bridge-pilot-") as directory:
         tmp = pathlib.Path(directory)
-        checkout = tmp / "SmartThingsEdgeDrivers"
+        checkout = tmp / ("edge-drivers-buttons" if args.driver == "styrbar" else "SmartThingsEdgeDrivers")
         checkout.mkdir()
         run("git", "init", "-q", cwd=checkout)
         run("git", "remote", "add", "origin", UPSTREAM["repository"], cwd=checkout)
@@ -90,6 +90,29 @@ def main():
                     "motion profile components changed")
             require({c["id"] for c in profile["components"][0]["capabilities"]}
                     == {"motionSensor", "battery", "firmwareUpdate", "refresh"}, "motion capabilities changed")
+        if args.driver == "styrbar":
+            # Preserve the community source, including ghost suppression and multi-tap timers.
+            for path in sorted((src / "src").rglob("*.lua")):
+                if path == src / "src" / "init.lua":
+                    original = path.read_text()
+                    require(init.replace('require("st_bridge").attach(zigbee_button)\n', "", 1) == original,
+                            "unexpected community init change")
+                else:
+                    require(path.read_bytes() == (out / path.relative_to(src)).read_bytes(),
+                            "community handler changed: " + str(path.relative_to(src)))
+            fp = next((f for f in yaml.safe_load((out / "fingerprints.yml").read_text())["zigbeeManufacturer"]
+                       if f["id"] == "IKEA/STYRBAR"), None)
+            require(fp is not None and fp["manufacturer"] == "IKEA of Sweden"
+                    and fp["model"] == "Remote Control N2"
+                    and fp["deviceProfileName"] == "four-buttons-battery-styrbar",
+                    "unexpected STYRBAR fingerprint")
+            original_profile = yaml.safe_load((src / "profiles" / "four-buttons-battery-styrbar.yml").read_text())
+            profile = yaml.safe_load((out / "profiles" / "four-buttons-battery-styrbar.yml").read_text())
+            require(profile["components"] == original_profile["components"], "STYRBAR components changed")
+            require({c["id"] for c in profile["components"]} ==
+                    {"main", "Top", "Bottom", "Left", "Right", "AnyArrow"}, "STYRBAR component IDs changed")
+            require([p for p in profile["preferences"] if not p["name"].startswith("stbMqtt")]
+                    == original_profile["preferences"], "STYRBAR preferences changed")
         for path in sorted(out.rglob("*.lua")):
             require(not re.search(r'native_capability_(?:cmds|attrs)_enabled\s*=\s*true', path.read_text()),
                     "native bypass enabled: " + str(path))

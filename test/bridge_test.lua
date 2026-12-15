@@ -230,6 +230,36 @@ remote:emit_component_event(remote.profile.components.button1,
   { capability = { ID = "button" }, attribute = { NAME = "button" }, value = { value = "held" } })
 assert(find(publishes(), "stb/dev-4/button1/button/event").payload == '{"event_type":"held"}')
 
+-- Actual STYRBAR profile: preserve all six case-sensitive component IDs.
+local styrbar = new_device("styrbar-1", "STYRBAR", {"button", "battery", "firmwareUpdate", "refresh"})
+styrbar.network_type = "DEVICE_ZIGBEE"
+for _, id in ipairs({"Top", "Bottom", "Left", "Right", "AnyArrow"}) do
+  styrbar.profile.components[id] = {id=id, capabilities={{id="button"}}}
+end
+driver.lifecycle_dispatcher:dispatch(driver, styrbar, "init")
+local configs = publishes()
+for _, id in ipairs({"main", "Top", "Bottom", "Left", "Right", "AnyArrow"}) do
+  local cfg = json.decode(find(configs, "homeassistant/event/stb_styrbar-1_" .. id .. "_button/config").payload)
+  assert(cfg.state_topic == "stb/styrbar-1/" .. id .. "/button/event")
+  local supported = {}
+  for _, value in ipairs(cfg.event_types) do supported[value] = true end
+  for _, value in ipairs({"pushed", "held", "double", "pushed_3x", "pushed_4x", "pushed_5x", "pushed_6x", "up"}) do
+    assert(supported[value], "missing STYRBAR event type " .. value)
+    styrbar:emit_component_event(styrbar.profile.components[id],
+      {capability={ID="button"}, attribute={NAME="button"}, value={value=value}})
+    local event = find(publishes(), cfg.state_topic)
+    assert(event and not event.retain and json.decode(event.payload).event_type == value)
+  end
+end
+-- Rediscovery must not replay old button presses, even if cached.
+styrbar._state.main.button = {button="pushed"}
+msg("homeassistant/status", "online")
+for _, publication in ipairs(publishes()) do
+  assert(not publication.topic:match("^stb/styrbar%-1/.+/button/event$"), "replayed button event")
+end
+driver.lifecycle_dispatcher:dispatch(driver, styrbar, "removed")
+publishes()
+
 local shade = new_device("dev-5", "Terrace door shutter", { "windowShade", "windowShadeLevel", "windowShadePreset", "refresh" })
 driver.lifecycle_dispatcher:dispatch(driver, shade, "added")
 pubs = publishes()

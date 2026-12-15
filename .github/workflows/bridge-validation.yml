@@ -53,6 +53,7 @@ jobs:
         run: |
           python3 scripts/build_pilot.py switch
           python3 scripts/build_pilot.py motion
+          python3 scripts/build_pilot.py styrbar
       - name: Package pilot using official SmartThings CLI 3.0.1 (offline)
         run: |
           set -euo pipefail
@@ -61,7 +62,7 @@ jobs:
           echo "0d5d870f161e07cf04767681c37d5738404bf50a22ea79643744037218d36cae  $cli_dir/cli.tgz" | sha256sum -c -
           tar -xzf "$cli_dir/cli.tgz" -C "$cli_dir"
           "$cli_dir/smartthings" --version
-          for key in zigbee-switch-mqtt zigbee-motion-sensor-mqtt; do
+          for key in zigbee-switch-mqtt zigbee-motion-sensor-mqtt ikea-button-tweaks-mqtt; do
             "$cli_dir/smartthings" edge:drivers:package "build/public/$key" --build-only "build/pilot/$key-edge.zip"
             unzip -t "build/pilot/$key-edge.zip"
             sha256sum "build/pilot/$key-edge.zip"
@@ -82,5 +83,14 @@ jobs:
           path: |
             build/pilot/zigbee-motion-sensor-mqtt-source.zip
             build/pilot/zigbee-motion-sensor-mqtt-edge.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload STYRBAR source candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ikea-button-tweaks-mqtt-source
+          path: |
+            build/pilot/ikea-button-tweaks-mqtt-source.zip
+            build/pilot/ikea-button-tweaks-mqtt-edge.zip
           if-no-files-found: error
           retention-days: 7

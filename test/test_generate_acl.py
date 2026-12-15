@@ -35,6 +35,17 @@ class ACLTest(unittest.TestCase):
         self.assertIn(f"topic write homeassistant/sensor/stb_{B}_main_battery/config", button)
         self.assertNotIn("topic read stbc/", button)
 
+    def test_styrbar_profile(self):
+        components = {"main": ["button", "battery", "firmwareUpdate", "refresh"]}
+        components.update({c: ["button"] for c in ("Top", "Bottom", "Left", "Right", "AnyArrow")})
+        acl = generate({"drivers": [{"username": "bridge_button", "bridge_key": "ikea-button-tweaks-mqtt",
+            "devices": [{"id": A, "components": components}]}]})
+        for comp in components:
+            self.assertIn(f"topic write homeassistant/event/stb_{A}_{comp}_button/config", acl)
+        self.assertIn(f"topic read stbc/{A}/main/refresh/cmd", acl)
+        self.assertEqual(len([s for s in acl.splitlines() if s.startswith("topic read stbc/")]), 1)
+        self.assertIn("topic write stb/_bridge/ikea-button-tweaks-mqtt/status", acl)
+
     def test_motion_profile(self):
         acl = generate({"drivers": [{"username": "bridge_motion", "bridge_key": "zigbee-motion-sensor-mqtt",
             "devices": [{"id": A, "components": {"main": ["motionSensor", "battery", "firmwareUpdate", "refresh"]}}]}]})

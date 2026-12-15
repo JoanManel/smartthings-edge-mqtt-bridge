@@ -238,7 +238,7 @@ function ha.discovery(device, opts)
     if has(comp, "button") then
       add("event", "button", {
         name = "button" .. suffix, device_class = "button",
-        event_types = { "pushed", "held", "double", "pushed_2x", "pushed_3x", "down_hold", "up", "down" },
+        event_types = { "pushed", "held", "double", "pushed_2x", "pushed_3x", "pushed_4x", "pushed_5x", "pushed_6x", "down_hold", "up", "down" },
         state_topic = st .. "/button/event",
       })
     end

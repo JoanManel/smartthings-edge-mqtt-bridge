@@ -162,6 +162,8 @@ def public_metadata(cfg_text, src):
     orig = m.group(2).strip() if m else ""
     if "Mariano-Github" in orig or "Edge-Drivers-Beta" in str(src):
         based = "based on Mariano's community driver (" + (orig or src.name) + ")"
+    elif "edge-drivers-buttons" in str(src):
+        based = "based on Mocelet's Apache-2.0 IKEA Button Tweaks (https://github.com/mocelet/edge-drivers-buttons)"
     elif "SmartThingsEdgeDrivers" in str(src):
         based = "based on the open-source SmartThings driver (" + (orig or src.name) + ")"
     else:
