@@ -2,6 +2,7 @@
 -- Entity kinds follow what HA's own SmartThings integration creates, so the
 -- migrated entities can take over the old entity_ids.
 local ha = {}
+local health = require "st_bridge_health"
 
 -- Custom capabilities of the sthm-bridge driver: SmartThings Home Monitor arm state
 -- (read-only, set by SmartThings rules) and arm/disarm requests from HA (the driver
@@ -237,7 +238,7 @@ function ha.discovery(device, opts)
     if has(comp, "button") then
       add("event", "button", {
         name = "button" .. suffix, device_class = "button",
-        event_types = { "pushed", "held", "double", "pushed_2x", "pushed_3x", "down_hold", "up", "down" },
+        event_types = { "pushed", "held", "double", "pushed_2x", "pushed_3x", "pushed_4x", "pushed_5x", "pushed_6x", "down_hold", "up", "down" },
         state_topic = st .. "/button/event",
       })
     end
@@ -269,6 +270,20 @@ function ha.discovery(device, opts)
       end
     end
 
+    if comp_id == "main" and health.is_physical(device) then
+      add("sensor", "last_event", {
+        name = "Last event", device_class = "timestamp", entity_category = "diagnostic",
+        state_topic = opts.state_prefix .. "/" .. device.id .. "/last_event",
+        -- Keep the timestamp visible while the physical device is unavailable;
+        -- only the bridge connection is required to read historical diagnostics.
+        availability = nil,
+      })
+      local p = out[#out].payload
+      p.availability = nil
+      p.availability_mode = nil
+      p.availability_topic = opts.availability_topic
+    end
+
     if has(comp, "refresh") and comp_id == "main" then
       add("button", "refresh", {
         name = "refresh", entity_category = "diagnostic",
@@ -296,7 +311,7 @@ function ha.bridge_discovery(bridge_id, driver_name, diag_topic, status_topic)
   sensor("memory_kb", "Memory", { unit_of_measurement = "kB", state_class = "measurement" })
   sensor("uptime_s", "Uptime", { unit_of_measurement = "s", device_class = "duration" })
   sensor("devices", "Devices", {
-    json_attributes_topic = diag_topic, json_attributes_template = "{{ {'labels': value_json.labels} | tojson }}",
+    json_attributes_topic = diag_topic, json_attributes_template = "{{ {'labels': value_json.labels, 'availability': value_json.avail, 'cleanup_pending': value_json.cleanup_pending} | tojson }}",
   })
   sensor("events", "Events", { state_class = "total_increasing" })
   sensor("commands", "Commands", { state_class = "total_increasing" })

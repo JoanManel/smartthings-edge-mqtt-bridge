@@ -16,7 +16,7 @@ package.preload["cosock"] = function()
     spawn = function(fn, name) spawned[#spawned + 1] = name end,
     socket = { sleep = function() end, tcp = function() error("no tcp in test") end },
     channel = { new = function()
-      return { send = function(_, msg) sent[#sent + 1] = msg end }, { receive = function() end }
+      return { send = function(_, msg) sent[#sent + 1] = msg.data end }, { receive = function() end }
     end },
   }
 end
@@ -87,12 +87,13 @@ end
 
 -- fake driver ----------------------------------------------------------------
 local handled = {}
+local schedules = {}
 local lifecycle = {}
 function lifecycle:dispatch(driver, device, event) self.last = event; return "dispatched" end
 local driver = {
   NAME = "zigbee_switch",
   lifecycle_dispatcher = setmetatable({}, { __index = lifecycle }),
-  call_on_schedule = function() end,
+  call_on_schedule = function(_, interval, fn, name) schedules[name] = {interval=interval, fn=fn} end,
   handle_capability_command = function(drv, device, cmd, quiet) handled[#handled + 1] = cmd end,
 }
 
@@ -100,8 +101,9 @@ local driver = {
 local bridge = require "st_bridge"
 bridge.attach(driver)
 assert(#spawned == 3, "mqtt coroutines not started")
+assert(schedules["st_bridge availability"].interval == 10, "availability schedule interval")
 
-local lamp = new_device("dev-1", "Chamber lamp", { "switch", "switchLevel", "colorTemperature", "refresh" })
+local lamp = new_device("dev-1", "Chamber lamp", { "switch", "switchLevel", "colorTemperature", "colorControl", "refresh" })
 local ret = driver.lifecycle_dispatcher:dispatch(driver, lamp, "init")
 assert(ret == "dispatched", "original dispatch result lost")
 assert(#publishes() == 0, "published while disconnected")
@@ -112,9 +114,8 @@ assert(lamp:register_native_capability_attr_handler("switch", "switch") == nil, 
 -- connect -> availability, subscribe, discovery, current state
 bridge.mqtt.connected = true
 bridge.mqtt.opts.on_connect(bridge.mqtt)
-local subs = 0
-for _, p in ipairs(sent) do if decode(p).kind == "subscribe" then subs = subs + 1 end end
-assert(subs == 1, "no SUBSCRIBE")
+local subs = bridge.mqtt.opts.subscriptions()
+assert(#subs == 2 and subs[1] == "stbc/#" and subs[2] == "homeassistant/status", "wrong subscriptions")
 local pubs = publishes()
 assert(find(pubs, "stb/_bridge/zigbee-switch/status").payload == "online")
 local light = find(pubs, "homeassistant/light/stb_dev-1_main_light/config")
@@ -175,8 +176,15 @@ assert(handled[4].command == "setColor" and handled[4].args[1].hue == 33.3)
 -- lamp is "off" in the fake state cache: colour commands are preceded by "on"
 lamp._state.main.switch.switch = "off"
 handled = {}
+local delayed_colour
+local orig_colour_delay = lamp.thread.call_with_delay
+lamp.thread.call_with_delay = function(_, _, fn) delayed_colour = fn end
 msg("stbc/dev-1/main/colorTemperature/setColorTemperature", "3000")
-assert(#handled == 2 and handled[1].command == "on" and handled[2].command == "setColorTemperature", "no on-before-colour")
+assert(#handled == 1 and handled[1].command == "on" and delayed_colour, "no on-before-colour")
+lamp._state.main.switch.switch = "on"
+delayed_colour()
+assert(#handled == 2 and handled[2].command == "setColorTemperature", "colour not sent after confirmed on")
+lamp.thread.call_with_delay = orig_colour_delay
 assert(find(publishes(), "homeassistant/light/stb_dev-1_main_light/config"), "no rediscovery on HA birth")
 
 -- sensor device: binary + sensor + button mapping, button not retained
@@ -221,6 +229,36 @@ assert(b1.name == "button button1" and b1.state_topic == "stb/dev-4/button1/butt
 remote:emit_component_event(remote.profile.components.button1,
   { capability = { ID = "button" }, attribute = { NAME = "button" }, value = { value = "held" } })
 assert(find(publishes(), "stb/dev-4/button1/button/event").payload == '{"event_type":"held"}')
+
+-- Actual STYRBAR profile: preserve all six case-sensitive component IDs.
+local styrbar = new_device("styrbar-1", "STYRBAR", {"button", "battery", "firmwareUpdate", "refresh"})
+styrbar.network_type = "DEVICE_ZIGBEE"
+for _, id in ipairs({"Top", "Bottom", "Left", "Right", "AnyArrow"}) do
+  styrbar.profile.components[id] = {id=id, capabilities={{id="button"}}}
+end
+driver.lifecycle_dispatcher:dispatch(driver, styrbar, "init")
+local configs = publishes()
+for _, id in ipairs({"main", "Top", "Bottom", "Left", "Right", "AnyArrow"}) do
+  local cfg = json.decode(find(configs, "homeassistant/event/stb_styrbar-1_" .. id .. "_button/config").payload)
+  assert(cfg.state_topic == "stb/styrbar-1/" .. id .. "/button/event")
+  local supported = {}
+  for _, value in ipairs(cfg.event_types) do supported[value] = true end
+  for _, value in ipairs({"pushed", "held", "double", "pushed_3x", "pushed_4x", "pushed_5x", "pushed_6x", "up"}) do
+    assert(supported[value], "missing STYRBAR event type " .. value)
+    styrbar:emit_component_event(styrbar.profile.components[id],
+      {capability={ID="button"}, attribute={NAME="button"}, value={value=value}})
+    local event = find(publishes(), cfg.state_topic)
+    assert(event and not event.retain and json.decode(event.payload).event_type == value)
+  end
+end
+-- Rediscovery must not replay old button presses, even if cached.
+styrbar._state.main.button = {button="pushed"}
+msg("homeassistant/status", "online")
+for _, publication in ipairs(publishes()) do
+  assert(not publication.topic:match("^stb/styrbar%-1/.+/button/event$"), "replayed button event")
+end
+driver.lifecycle_dispatcher:dispatch(driver, styrbar, "removed")
+publishes()
 
 local shade = new_device("dev-5", "Terrace door shutter", { "windowShade", "windowShadeLevel", "windowShadePreset", "refresh" })
 driver.lifecycle_dispatcher:dispatch(driver, shade, "added")
@@ -270,7 +308,8 @@ publishes()
 local logmod = require "log"
 logmod.error_with({ hub_logs = true }, "default thread encountered error: boom")
 local d2 = json.decode(find(publishes(), "stb/_bridge/zigbee-switch/diag").payload)
-assert(d2.last_log:find("ERROR default thread encountered error: boom", 1, true), "log not mirrored: " .. tostring(d2.last_log))
+assert(d2.last_log:find("ERROR driver error (details omitted)", 1, true), "safe log summary missing")
+assert(not json.encode(d2):find("default thread encountered error: boom", 1, true), "raw error escaped to diagnostics")
 assert(find(pubs, "homeassistant/sensor/stb_bridge_zigbee-switch_last_log/config") or true)
 
 -- event hooks get the previous value (patches use it to react to real changes only)
@@ -287,9 +326,8 @@ local got = {}
 bridge.subscribe("stmirror/+/+", function(topic, payload) got[#got + 1] = topic .. "=" .. payload end)
 sent = {}
 bridge.mqtt.opts.on_connect(bridge.mqtt)
-local subpkt
-for _, p in ipairs(sent) do if decode(p).kind == "subscribe" then subpkt = p end end
-assert(subpkt and subpkt:find("stmirror/+/+", 1, true), "extra filter not subscribed")
+local filters = bridge.mqtt.opts.subscriptions()
+assert(#filters == 3 and filters[3] == "stmirror/+/+", "extra filter not subscribed")
 publishes()
 handled = {}
 msg("stmirror/kitchen/motion", "active")
@@ -319,33 +357,59 @@ child.parent_device_id = "plug-1"
 local sensor = new_device("sens-1", "Door", { "contactSensor", "battery" })
 sensor.network_type = "DEVICE_ZIGBEE"
 sensor.parent_device_id = "hub-1"
+local ikea_motion = new_device("motion-1", "IKEA Motion", { "motionSensor", "battery", "firmwareUpdate", "refresh" })
+ikea_motion.network_type = "DEVICE_ZIGBEE"
+ikea_motion.parent_device_id = "hub-1"
 local blind = new_device("cov-1", "Terrace door shutter", { "windowShade", "refresh" })
 blind.network_type = "DEVICE_ZIGBEE"
 blind.parent_device_id = "hub-1"
 local lan = new_device("lan-1", "STHM", { "switch" })
 lan.network_type = "DEVICE_LAN"
-for _, d in ipairs({ plug, child, sensor, blind, lan }) do driver.lifecycle_dispatcher:dispatch(driver, d, "init") end
+for _, d in ipairs({ plug, child, sensor, ikea_motion, blind, lan }) do driver.lifecycle_dispatcher:dispatch(driver, d, "init") end
 pubs = publishes()
-assert(find(pubs, "stb/plug-1/availability").payload == "online" and find(pubs, "stb/plug-1/availability").retain)
+assert(find(pubs, "stb/plug-1/availability").payload == "offline" and find(pubs, "stb/plug-1/availability").retain)
+local last_cfg = json.decode(find(pubs, "homeassistant/sensor/stb_plug-1_main_last_event/config").payload)
+assert(last_cfg.device_class == "timestamp" and last_cfg.availability_topic == bridge.status_topic)
+assert(not find(pubs, "stb/plug-1/last_event"), "invented timestamp from cache")
+assert(find(pubs, "stb/motion-1/availability").payload == "online", "sleeping sensor unavailable at init")
+assert(find(pubs, "homeassistant/binary_sensor/stb_motion-1_main_motion/config"), "motion discovery missing")
+assert(find(pubs, "homeassistant/sensor/stb_motion-1_main_battery/config"), "battery discovery missing")
+assert(find(pubs, "homeassistant/button/stb_motion-1_main_refresh/config"), "motion refresh discovery missing")
+-- First check requests a refresh immediately for an unobserved device.
+handled = {}
+bridge.check_availability()
+assert(#handled == 1 and handled[1].capability == "refresh", "initial refresh missing")
+-- A real driver event (not cache replay) brings the plug online.
+plug:emit_component_event(plug.profile.components.main,
+  { capability = { ID = "switch" }, attribute = { NAME = "switch" }, value = { value = "off" } })
+local initial = publishes()
+assert(find(initial, "stb/plug-1/availability").payload == "online")
+assert(find(initial, "stb/plug-1/last_event").payload == os.date("!%Y-%m-%dT%H:%M:%SZ", now))
 local pcfg = json.decode(find(pubs, "homeassistant/switch/stb_plug-1_main_switch/config").payload)
 assert(pcfg.availability_mode == "all" and #pcfg.availability == 2, "availability list")
 assert(pcfg.availability[2].topic == "stb/plug-1/availability" and pcfg.availability_topic == nil)
 local function avail(list, id) local p = find(list, "stb/" .. id .. "/availability"); return p and p.payload end
 
 handled = {}
-now = now + 300; bridge.check_availability()
+now = now + 29; bridge.check_availability()
 assert(#handled == 0 and #publishes() == 0, "nothing before the probe time")
-now = now + 400; bridge.check_availability()               -- 700 s silent
+now = now + 1; bridge.check_availability()                 -- 30 s silent
 assert(#handled == 1 and handled[1].capability == "refresh" and handled[1].command == "refresh", "probe sent")
-now = now + 120; bridge.check_availability()
-assert(#handled == 1, "probe not repeated within the probe interval")
-now = now + 400; bridge.check_availability()               -- 1220 s silent
+now = now + 29; bridge.check_availability()                -- 59 s silent
+assert(#handled == 1 and #publishes() == 0, "no premature probe or offline")
+now = now + 1; bridge.check_availability()                 -- 60 s silent
+assert(#handled == 2, "second probe at the offline threshold")
 pubs = publishes()
 assert(avail(pubs, "plug-1") == "offline" and avail(pubs, "child-1") == "offline", "offline incl. child")
 assert(avail(pubs, "sens-1") == nil and avail(pubs, "lan-1") == nil, "battery / LAN devices untouched")
 assert(avail(pubs, "cov-1") == nil, "covers are not tracked (may not answer a refresh)")
+assert(avail(pubs, "motion-1") == nil and bridge.probed["motion-1"] == nil, "sleeping motion sensor must not be probed")
 bridge.check_availability()
 assert(avail(publishes(), "plug-1") == nil, "offline published once")
+local probes_before = #handled
+now = now + 30; bridge.check_availability()
+assert(#handled == probes_before + 1, "offline device must keep being probed")
+publishes()
 -- discovery after reconnect keeps it offline
 msg("homeassistant/status", "online")
 assert(avail(publishes(), "plug-1") == "offline", "rediscovery keeps offline")
@@ -356,28 +420,101 @@ pubs = publishes()
 assert(avail(pubs, "plug-1") == "online" and avail(pubs, "child-1") == "online", "back online")
 now = now + 5000; bridge.check_availability()
 assert(avail(publishes(), "sens-1") == nil, "battery device never offline")
+sensor:emit_component_event(sensor.profile.components.main,
+  { capability = { ID = "contactSensor" }, attribute = { NAME = "contact" }, value = { value = "open" } })
+assert(find(publishes(), "stb/sens-1/last_event"), "battery observation missing")
+-- IKEA active and timer-generated inactive events both go through the normal event hook.
+for _, value in ipairs({"active", "inactive"}) do
+  ikea_motion:emit_component_event(ikea_motion.profile.components.main,
+    { capability = { ID = "motionSensor" }, attribute = { NAME = "motion" }, value = { value = value } })
+  local observed = publishes()
+  local motion_state = find(observed, "stb/motion-1/main/motionSensor/motion")
+  assert(motion_state and motion_state.retain and motion_state.payload == value, "wrong IKEA motion state")
+  assert(find(observed, "stb/motion-1/last_event"), "motion timestamp missing")
+end
+ikea_motion:emit_component_event(ikea_motion.profile.components.main,
+  { capability = { ID = "battery" }, attribute = { NAME = "battery" }, value = { value = 89 } })
+local battery_state = find(publishes(), "stb/motion-1/main/battery/battery")
+assert(battery_state and battery_state.retain and battery_state.payload == "89", "wrong battery state")
+assert(not bridge.probed["motion-1"] and not bridge.offline["motion-1"], "sleeping sensor polled or offline")
+local before_manual = #handled
+msg("stbc/motion-1/main/refresh/cmd", "refresh")
+assert(#handled == before_manual + 1 and handled[#handled].capability == "refresh", "manual motion refresh missing")
+publishes()
+-- A capability removed from a still-assigned profile gets a tombstone on rediscovery.
+local old_battery = "homeassistant/sensor/stb_sens-1_main_battery/config"
+sensor.profile.components.main.capabilities = { { id = "contactSensor" } }
+driver.lifecycle_dispatcher:dispatch(driver, sensor, "infoChanged")
+assert(find(publishes(), old_battery).payload == "", "obsolete discovery not cleared")
+-- An offline removal is recorded, not blindly replayed after possible reassignment.
+bridge.mqtt.connected = false
+driver.lifecycle_dispatcher:dispatch(driver, sensor, "removed")
+assert(bridge.cleanup_pending["sens-1"], "offline cleanup not recorded")
+bridge.mqtt.connected = true
+msg("homeassistant/status", "online")
+assert(not find(publishes(), old_battery), "removed device tombstone replayed")
 os.time = real_time
 
--- on/off check: a command that did not change the switch in 3 s is sent once more
+-- Retained / malformed / unsupported commands must never dispatch.
+do
+  handled = {}
+  local prefix = "stbc/dev-1/main/"
+  msg(prefix .. "switch/cmd", "on", true)
+  msg(prefix .. "switch/cmd", "toggle")
+  msg(prefix .. "switchLevel/setLevel", "garbage")
+  msg(prefix .. "switchLevel/setLevel", "-1")
+  msg(prefix .. "switchLevel/setLevel", "101")
+  msg(prefix .. "switchLevel/setLevel", "10.5")
+  msg(prefix .. "switchLevel/setLevel", "1e2")
+  msg(prefix .. "colorTemperature/setColorTemperature", "6501")
+  msg(prefix .. "colorControl/setColor", '{"hue":101,"saturation":50}')
+  msg(prefix .. "colorControl/setColor", '{"hue":10,"saturation":50,"extra":1}')
+  msg(prefix .. "battery/cmd", "refresh")
+  msg("stbc/dev-1/missing/switch/cmd", "on")
+  assert(#handled == 0, "unsafe command dispatched")
+  msg(prefix .. "switch/cmd", "on", false)
+  msg(prefix .. "switchLevel/setLevel", "0")
+  msg(prefix .. "switchLevel/setLevel", "100")
+  assert(#handled == 3, "valid boundary commands rejected")
+end
+
+-- No delayed retry of on/off, and a pending colour is invalidated by a new off.
 do
   local delayed = {}
   local orig = lamp.thread.call_with_delay
-  lamp.thread.call_with_delay = function(_, s, fn) delayed[#delayed + 1] = { s = s, fn = fn } end
+  lamp.thread.call_with_delay = function(_, _, fn) delayed[#delayed + 1] = fn end
   lamp._state.main.switch.switch = "off"
   handled = {}
-  local msg = bridge.mqtt.opts.on_message
-  msg("stbc/dev-1/main/switchLevel/setLevel", "80")
-  assert(#handled == 1 and #delayed == 1 and delayed[1].s == 3, "no check scheduled")
-  lamp._state.main.switch.switch = "on" -- the lamp reacted
-  delayed[1].fn()
-  assert(#handled == 1, "resent although it worked")
-  lamp._state.main.switch.switch = "on"
+  msg("stbc/dev-1/main/switch/cmd", "on")
   msg("stbc/dev-1/main/switch/cmd", "off")
-  delayed[2].fn() -- still "on": no effect
-  assert(#handled == 3 and handled[3].command == "off", "not resent")
-  assert(#delayed == 2, "resend must not schedule another check")
+  assert(#handled == 2 and #delayed == 0, "stale switch retry scheduled")
+  msg("stbc/dev-1/main/colorTemperature/setColorTemperature", "3000")
+  assert(#delayed == 1 and #handled == 3, "colour not queued")
+  msg("stbc/dev-1/main/switch/cmd", "off")
+  lamp._state.main.switch.switch = "on" -- even a late report cannot revive the old colour
+  delayed[1]()
+  assert(#handled == 4, "obsolete colour dispatched")
+  lamp._state.main.switch.switch = "off"
+  msg("stbc/dev-1/main/colorTemperature/setColorTemperature", "3100")
+  assert(#delayed == 2)
+  bridge.mqtt.opts.on_connect(bridge.mqtt)
+  lamp._state.main.switch.switch = "on"
+  delayed[2]()
+  assert(#handled == 5, "old-session colour dispatched")
   lamp.thread.call_with_delay = orig
 end
 
+-- Wire-level PUBLISH metadata must survive decoding.
+do
+  local M = require "st_bridge_mqtt"
+  local body = string.char(0, 3) .. "a/b" .. "on"
+  local topic, payload, retained = M.decode_publish(0x31, body)
+  assert(topic == "a/b" and payload == "on" and retained == true)
+  topic, payload, retained = M.decode_publish(0x30, body)
+  assert(topic == "a/b" and payload == "on" and retained == false)
+  assert(M.decode_publish(0x30, string.char(0, 20) .. "a/b") == nil)
+  assert(M.decode_publish(0x32, body) == nil)
+  assert(M.decode_publish(0x30, string.char(0, 3) .. "a/#") == nil)
+end
 
 print("OK - all st_bridge tests passed")

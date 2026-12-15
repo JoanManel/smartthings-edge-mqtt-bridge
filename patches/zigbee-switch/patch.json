@@ -1,0 +1,89 @@
+{
+  "ops": [
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  Default=25 (2500ms or 2.5s)\"\n",
+      "new": "\n      Default=25 (2500ms or 2.5s)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n",
+      "new": "\n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  (i.e 25 = 2500ms or 2.5s) Default=0\"\n",
+      "new": "\n      (i.e 25 = 2500ms or 2.5s) Default=0\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n",
+      "new": "\n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  0=Off\n",
+      "new": "\n      0=Off\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  1-100=Set Level\n",
+      "new": "\n      1-100=Set Level\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm30-sn.yml",
+      "old": "\n  101=Use previous level.\"\n",
+      "new": "\n      101=Use previous level.\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm31-sn.yml",
+      "old": "    description: \"This changes the speed that the light dims up when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  Default=25 (2500ms or 2.5s)\"\n",
+      "new": "    description: \"This changes the speed that the light dims up when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      Default=25 (2500ms or 2.5s)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm31-sn.yml",
+      "old": "    description: \"This changes the speed that the light dims up when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n",
+      "new": "    description: \"This changes the speed that the light dims up when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm31-sn.yml",
+      "old": "    description: \"This changes the speed that the light turns on when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n",
+      "new": "    description: \"This changes the speed that the light turns on when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm31-sn.yml",
+      "old": "    description: \"This changes the speed that the light turns on when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n",
+      "new": "    description: \"This changes the speed that the light turns on when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm31-sn.yml",
+      "old": "    description: \"The level the switch will return to when power is restored after power failure.\n  0=Off\n  1-100=Set Level\n  101=Use previous level.\"\n",
+      "new": "    description: \"The level the switch will return to when power is restored after power failure.\n      0=Off\n      1-100=Set Level\n      101=Use previous level.\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm32-sn.yml",
+      "old": "    description: \"This changes the speed that the light dims up when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  Default=25 (2500ms or 2.5s)\"\n",
+      "new": "    description: \"This changes the speed that the light dims up when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      Default=25 (2500ms or 2.5s)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm32-sn.yml",
+      "old": "    description: \"This changes the speed that the light dims up when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n",
+      "new": "    description: \"This changes the speed that the light dims up when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm32-sn.yml",
+      "old": "    description: \"This changes the speed that the light turns on when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n",
+      "new": "    description: \"This changes the speed that the light turns on when controlled from the hub. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 1)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm32-sn.yml",
+      "old": "    description: \"This changes the speed that the light turns on when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n  (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n",
+      "new": "    description: \"This changes the speed that the light turns on when controlled at the switch. A setting of '0' turns the light immediately on. Increasing the value slows down the transition speed. Value is multiplied by 100ms. \n      (i.e 25 = 2500ms or 2.5s) Default=127 (Sync with parameter 3)\"\n"
+    },
+    {
+      "file": "profiles/inovelli-vzm32-sn.yml",
+      "old": "    description: \"The level the switch will return to when power is restored after power failure.\n  0=Off\n  1-100=Set Level\n  101=Use previous level.\"\n",
+      "new": "    description: \"The level the switch will return to when power is restored after power failure.\n      0=Off\n      1-100=Set Level\n      101=Use previous level.\"\n"
+    }
+  ]
+}

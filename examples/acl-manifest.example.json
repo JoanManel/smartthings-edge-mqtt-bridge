@@ -1,0 +1,21 @@
+{
+  "drivers": [
+    {
+      "username": "bridge_light",
+      "bridge_key": "zigbee-switch-mqtt",
+      "devices": [
+        {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "components": {
+            "main": [
+              "switch",
+              "switchLevel",
+              "colorTemperature",
+              "refresh"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

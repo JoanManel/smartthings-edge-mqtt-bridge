@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "https://github.com/mocelet/edge-drivers-buttons.git",
+    "commit": "a20bb52a4e956a5c1d3a166ba3ce964d62898e36",
+    "driver_path": "ikea-button-tweaks-combo"
+  },
+  "package_key": "ikea-button-tweaks-mqtt"
+}

@@ -16,11 +16,18 @@ local json = require "st.json"
 local cosock = require "cosock"
 local Mqtt = require "st_bridge_mqtt"
 local ha = require "st_bridge_ha"
+local health = require "st_bridge_health"
+local security = require "st_bridge_security"
 local cfg = require "st_bridge_config"
 
 local bridge = {
   devices = {},   -- device_id -> device object
+  pending_colour = {}, -- device -> component -> delayed colour request token
+  session_generation = 0,
   topics = {},    -- device_id -> list of retained discovery topics
+  obsolete_topics = {}, -- still-owned profile tombstones, replay on discovery
+  cleanup_pending = {}, -- removed while offline; manual cleanup, no blind replay
+  last_event = {}, -- per-device actual emitted event timestamp, not cache replay
   started = os.time(),
   events = 0,
   commands = 0,
@@ -47,7 +54,6 @@ function bridge.subscribe(filter, fn)
 end
 
 local STATE = "stb"
-local CMD_VERIFY_S = 3 -- on/off command check (see on_message)
 local CMD = "stbc"
 
 -- Per-device availability. The hub knows when a Zigbee / Z-Wave device is offline, but
@@ -56,27 +62,26 @@ local CMD = "stbc"
 -- answer they are reported unavailable to HA (e.g. an unplugged plug). Battery devices
 -- sleep for hours, covers / sensors may not answer a refresh and LAN / virtual devices may
 -- legitimately stay silent, so they are always "online"; Edge children follow their parent.
-local AVAIL_CHECK_S = 120
-local AVAIL_PROBE_S = 600
-local AVAIL_OFFLINE_S = 1200
+-- Fast local supervision for mains switch-like devices only.
+-- The offline threshold is measured from the last emitted event, not the last probe.
+local AVAIL_CHECK_S = 10
+local AVAIL_PROBE_S = 30
+local AVAIL_OFFLINE_S = 60
 
-local function set_error(msg)
-  bridge.last_error = ((os.date and os.date("!%H:%M:%S ")) or "") .. tostring(msg)
-  log.warn("[st_bridge] " .. tostring(msg))
+local function set_error(code)
+  local msg = security.bridge_error(code)
+  bridge.last_error = ((os.date and os.date("!%H:%M:%S ")) or "") .. msg
+  log.warn("[st_bridge] " .. msg)
 end
 
-local publish_bridge_diag -- forward declaration (push_log publishes immediately)
+local publish_bridge_diag
 local last_log_publish = 0
 
-local last_log_msg
-local function push_log(level, msg)
-  -- log.warn -> log.warn_with: a hub sajat log modulja egymasba hiv, ugyanaz az uzenet ketszer jonne
-  if msg == last_log_msg then return end
-  -- zajszures: a lib minden profilban nem szereplo capability-esemenyt naplozza (pl. Aeotec Notification)
-  if msg:find("but it does not support capability", 1, true) then return end
-  last_log_msg = msg
-  local line = ((os.date and os.date("!%H:%M:%S ")) or "") .. level .. " " .. msg
-  bridge.logs[#bridge.logs + 1] = line:sub(1, 400)
+-- Do not copy upstream message text, tables, arguments or exception details to
+-- retained MQTT diagnostics. Original SmartThings log calls are preserved.
+local function push_log(level)
+  local line = ((os.date and os.date("!%H:%M:%S ")) or "") .. security.log_summary(level)
+  bridge.logs[#bridge.logs + 1] = line
   if #bridge.logs > 10 then table.remove(bridge.logs, 1) end
   if os.time() - last_log_publish >= 2 and publish_bridge_diag then
     last_log_publish = os.time()
@@ -84,18 +89,14 @@ local function push_log(level, msg)
   end
 end
 
--- Mirror the driver's warn/error logs (including errors the dispatcher catches inside
--- capability/zigbee handlers) into the diag topic.
 local function hook_logs()
   for _, name in ipairs({ "error", "warn", "error_with", "warn_with" }) do
     local orig = log[name]
     if type(orig) == "function" then
+      local level = name:find("error", 1, true) and "ERROR" or "WARN"
       pcall(function()
         log[name] = function(...)
-          local args = table.pack(...)
-          local parts = {}
-          for i = (name:find("_with") and 2 or 1), args.n do parts[#parts + 1] = tostring(args[i]) end
-          pcall(push_log, name:gsub("_with", ""):upper(), table.concat(parts, " "))
+          pcall(push_log, level)
           return orig(...)
         end
       end)
@@ -131,18 +132,14 @@ local function root_id(device)
   return device.id
 end
 
-local function tracked(device)
-  if device.network_type ~= "DEVICE_ZIGBEE" and device.network_type ~= "DEVICE_ZWAVE" then return false end
-  local switch = false
-  for _, comp in pairs(device.profile.components) do
-    for _, cap in pairs(comp.capabilities) do
-      if cap.id == "battery" then return false end
-      if cap.id == "switch" then switch = true end
-    end
+local tracked = health.tracked
+
+local function publish_last_event(device)
+  local m = bridge.mqtt
+  local stamp = bridge.last_event[device.id]
+  if m and m.connected and stamp and os.date and health.is_physical(device) then
+    m:publish(STATE .. "/" .. device.id .. "/last_event", health.timestamp(stamp), true)
   end
-  -- only switches / plugs / lamps: they always answer an OnOff / SwitchBinary read. Covers and
-  -- sensors may not (e.g. Tuya blinds neither report periodically nor answer a refresh).
-  return switch
 end
 
 local function publish_availability(device)
@@ -164,7 +161,9 @@ end
 
 local function seen(device)
   local now = os.time()
+  bridge.last_event[device.id] = now
   bridge.last_seen[device.id] = now
+  publish_last_event(device)
   local root = root_id(device)
   bridge.last_seen[root] = now
   if bridge.offline[root] then set_offline(root, false) end
@@ -177,12 +176,12 @@ function bridge.avail_summary()
     if tracked(d) then
       tracked_n = tracked_n + 1
       if bridge.offline[id] then off[#off + 1] = tostring(d.label) end
-      silent[#silent + 1] = { s = now - (bridge.last_seen[id] or now), l = tostring(d.label) }
+      silent[#silent + 1] = { s = bridge.last_seen[id] and math.max(0, now - bridge.last_seen[id]) or -1, l = tostring(d.label) }
     end
   end
   table.sort(silent, function(a, b) return a.s > b.s end)
   local top = {}
-  for i = 1, math.min(3, #silent) do top[i] = silent[i].l .. ":" .. silent[i].s end
+  for i = 1, math.min(3, #silent) do top[i] = silent[i].l .. ":" .. (silent[i].s < 0 and "unobserved" or tostring(silent[i].s)) end
   table.sort(off)
   return { tracked = tracked_n, offline = off, silent = top, checks = bridge.avail_checks or 0 }
 end
@@ -192,12 +191,13 @@ function bridge.check_availability()
   local now = os.time()
   for id, device in pairs(bridge.devices) do
     if tracked(device) then
-      local silent = now - (bridge.last_seen[id] or now)
-      if silent >= AVAIL_OFFLINE_S then
-        set_offline(id, true)
-      elseif silent >= AVAIL_PROBE_S and now - (bridge.probed[id] or 0) >= AVAIL_PROBE_S then
+      local offline, due = health.evaluate(now, bridge.last_seen[id], bridge.probed[id],
+        AVAIL_PROBE_S, AVAIL_OFFLINE_S)
+      set_offline(id, offline)
+      if due then
         bridge.probed[id] = now
         device.thread:queue_event(function()
+          if bridge.devices[id] ~= device or not tracked(device) then return end
           pcall(bridge.driver.handle_capability_command, bridge.driver, device,
             { component = "main", capability = "refresh", command = "refresh", args = {} }, true)
         end)
@@ -228,21 +228,35 @@ local function publish_discovery(device)
     via = bridge.bridge_id,
   })
   local topics = {}
-  for _, c in ipairs(configs) do
-    m:publish(c.topic, ha.encode(json, c.payload), true)
-    topics[#topics + 1] = c.topic
-  end
-  bridge.topics[device.id] = topics
-  publish_availability(device)
+  for _, c in ipairs(configs) do topics[#topics + 1] = c.topic end
+  local id = device.id
+  local obsolete = health.reconcile(bridge.topics[id], topics, bridge.obsolete_topics[id])
+  bridge.obsolete_topics[id] = obsolete
+  bridge.topics[id] = topics
+  for topic in pairs(obsolete) do m:publish(topic, "", true) end
+  for _, c in ipairs(configs) do m:publish(c.topic, ha.encode(json, c.payload), true) end
+  bridge.cleanup_pending[id] = nil -- this device is assigned here again
   publish_current_state(device)
+  publish_last_event(device)
+  publish_availability(device)
 end
 
 local function remove_discovery(device_id)
   local m = bridge.mqtt
-  for _, t in ipairs(bridge.topics[device_id] or {}) do
-    if m and m.connected then m:publish(t, "", true) end
+  local stale = health.reconcile(bridge.topics[device_id], {}, bridge.obsolete_topics[device_id])
+  local pending = false
+  for t in pairs(stale) do
+    if not (m and m.connected and m:publish(t, "", true)) then pending = true end
   end
-  bridge.topics[device_id] = nil
+  -- Another bridged driver may take the same discovery IDs after reassignment.
+  -- Never blindly replay a removed device's tombstones on reconnect.
+  if pending then
+    bridge.cleanup_pending[device_id] = true
+    bridge.obsolete_topics[device_id] = stale
+  else
+    bridge.cleanup_pending[device_id] = nil
+    bridge.topics[device_id], bridge.obsolete_topics[device_id] = nil, nil
+  end
 end
 
 publish_bridge_diag = function()
@@ -254,15 +268,19 @@ publish_bridge_diag = function()
     labels[#labels + 1] = tostring(d.label or id)
   end
   table.sort(labels)
+  local cleanup = {}
+  for id in pairs(bridge.cleanup_pending) do cleanup[#cleanup + 1] = id end
+  table.sort(cleanup)
   m:publish(bridge.diag_topic, json.encode({
     labels = labels,
+    cleanup_pending = cleanup,
     uptime_s = os.time() - bridge.started,
     memory_kb = math.floor(collectgarbage("count")),
     devices = count,
     events = bridge.events,
     commands = bridge.commands,
     reconnects = m.reconnects,
-    last_error = bridge.last_error ~= "" and bridge.last_error or m.last_error,
+    last_error = bridge.last_error ~= "" and bridge.last_error or security.transport_error(m.last_error),
     last_log = (bridge.logs[#bridge.logs] or ""):sub(1, 250),
     logs = bridge.logs,
     avail = bridge.avail_summary and bridge.avail_summary() or nil,
@@ -276,25 +294,82 @@ local function publish_bridge_discovery()
   end
 end
 
-local function on_connect(m)
-  m:publish(bridge.status_topic, "online", true)
+local function subscriptions()
   local topics = { CMD .. "/#", "homeassistant/status" }
   for _, e in ipairs(bridge.extra) do topics[#topics + 1] = e.filter end
-  m:subscribe(topics)
+  return topics
+end
+
+local function on_connect(m)
+  bridge.session_generation = bridge.session_generation + 1
+  bridge.pending_colour = {}
+  m:publish(bridge.status_topic, "online", true)
   publish_bridge_discovery()
   for _, device in pairs(bridge.devices) do publish_discovery(device) end
   publish_bridge_diag()
 end
 
-local function parse_args(cap_id, command, payload)
-  if command == "cmd" then return payload, {} end
-  local ok, v = pcall(json.decode, payload)
-  if not ok or v == nil then return command, { payload } end
-  if type(v) == "table" and #v > 0 then return command, v end
-  return command, { v }
+-- Accept only commands exposed by the HA discovery mapping, on a component that
+-- actually declares that capability. Do not coerce malformed values to zero.
+local SIMPLE = {
+  switch = { on = true, off = true },
+  refresh = { refresh = true },
+  windowShade = { open = true, close = true, pause = true },
+  windowShadePreset = { presetPosition = true },
+}
+local NUMERIC = {
+  switchLevel = { "setLevel", 0, 100 },
+  colorTemperature = { "setColorTemperature", 2200, 6500 },
+  windowShadeLevel = { "setShadeLevel", 0, 100 },
+}
+local function in_range(v, lo, hi)
+  return type(v) == "number" and v >= lo and v <= hi
 end
 
-local function on_message(topic, payload)
+local function validate_command(device, comp_id, cap_id, command, payload)
+  local comp = device.profile.components[comp_id]
+  if not comp or type(payload) ~= "string" or #payload > 4096 then return end
+  local present = false
+  for _, cap in pairs(comp.capabilities) do
+    if cap.id == cap_id then present = true; break end
+  end
+  if not present then return end
+  if SIMPLE[cap_id] then
+    if command == "cmd" and SIMPLE[cap_id][payload] then return payload, {} end
+    return
+  end
+  local n = NUMERIC[cap_id]
+  if n then
+    if command ~= n[1] or not payload:match("^%d+$") then return end
+    local value = tonumber(payload)
+    if in_range(value, n[2], n[3]) then return command, { math.floor(value) } end
+    return
+  end
+  if (cap_id == "colorControl" and command == "setColor") or
+     (cap_id == ha.STHM_REQ and command == "sendRequest") then
+    local ok, value = pcall(json.decode, payload)
+    if not ok or type(value) ~= "table" then return end
+    if cap_id == "colorControl" then
+      if not in_range(value.hue, 0, 100) or not in_range(value.saturation, 0, 100) then return end
+      for k in pairs(value) do if k ~= "hue" and k ~= "saturation" then return end end
+      return command, { { hue = value.hue, saturation = value.saturation } }
+    end
+    for k in pairs(value) do if k ~= "value" and k ~= "code" then return end end
+    if value.value == "disarm" then
+      if type(value.code) ~= "string" or #value.code == 0 or #value.code > 128 then return end
+      return command, { value.value, value.code }
+    elseif value.value == "armAway" or value.value == "armStay" then
+      return command, { value.value }
+    end
+  end
+end
+
+local function invalidate_colour(device, comp_id)
+  local pending = bridge.pending_colour[device.id]
+  if pending then pending[comp_id] = nil end
+end
+
+local function on_message(topic, payload, retained)
   if topic == "homeassistant/status" then
     if payload == "online" then
       publish_bridge_discovery()
@@ -305,55 +380,56 @@ local function on_message(topic, payload)
   for _, e in ipairs(bridge.extra) do
     if topic:sub(1, #e.prefix) == e.prefix then
       local ok, err = pcall(e.fn, topic, payload)
-      if not ok then set_error("extra " .. topic .. ": " .. tostring(err)) end
+      if not ok then set_error("extra") end
       return
     end
   end
   local dev_id, comp_id, cap_id, command = topic:match("^" .. CMD .. "/([^/]+)/([^/]+)/([^/]+)/([^/]+)$")
   if not dev_id then return end
-  if cap_id == ha.STHM_CAP then return end -- mirrors STHM, set only by the SmartThings rules
+  if retained or cap_id == ha.STHM_CAP then return end
   local device = bridge.devices[dev_id]
   if not device then return end -- belongs to another bridged driver
-  local cmd_name, args = parse_args(cap_id, command, payload)
-  cmd_name, args = ha.normalize_command(cap_id, cmd_name, args)
+  local cmd_name, args = validate_command(device, comp_id, cap_id, command, payload)
+  if not cmd_name then return end
+  local generation = bridge.session_generation
+  local function current()
+    return bridge.devices[dev_id] == device and bridge.mqtt.connected
+      and bridge.session_generation == generation
+  end
+  local is_colour = cap_id == "colorControl" or cap_id == "colorTemperature"
+  if is_colour or (cap_id == "switch" and cmd_name == "off")
+      or (cap_id == "switchLevel" and args[1] == 0) then
+    invalidate_colour(device, comp_id)
+  end
   local cap_command = { component = comp_id, capability = cap_id, command = cmd_name, args = args }
   bridge.commands = bridge.commands + 1
   local function dispatch(c)
     device.thread:queue_event(function()
+      if not current() then return end
       local ok, err = pcall(bridge.driver.handle_capability_command, bridge.driver, device, c, true)
-      if not ok then set_error("command " .. c.capability .. "." .. tostring(c.command) .. ": " .. tostring(err)) end
+      if not ok then set_error("command") end
     end)
   end
-  -- Zigbee lamps ignore color commands while off (HA sends the color before "on"):
-  -- switch on first and send the color once the lamp is up.
-  if (cap_id == "colorControl" or cap_id == "colorTemperature")
-      and device:get_latest_state(comp_id, "switch", "switch") == "off" then
+  -- Preserve the upstream colour-before-on workaround, but never execute a
+  -- delayed colour command after an off, replacement, removal or reconnect.
+  if is_colour and device:get_latest_state(comp_id, "switch", "switch") == "off" then
+    local pending = bridge.pending_colour[dev_id] or {}
+    bridge.pending_colour[dev_id] = pending
+    local token = {}
+    pending[comp_id] = token
     dispatch({ component = comp_id, capability = "switch", command = "on", args = {} })
-    device.thread:call_with_delay(1.5, function() dispatch(cap_command) end)
-    return
-  end
-  dispatch(cap_command)
-
-  -- On/off check: an on/off/level command that left the switch unchanged after a few seconds
-  -- is sent once more. Seen on an IKEA bulb after hours of idling: the first command(s) from HA
-  -- reached the driver but the lamp did not react, a refresh "woke it up". Logged as WARN so it
-  -- shows up in the bridge's last_log, to see how often it happens.
-  local want
-  if cap_id == "switch" and (cmd_name == "on" or cmd_name == "off") then
-    want = cmd_name
-  elseif cap_id == "switchLevel" and cmd_name == "setLevel" and type(args[1]) == "number" then
-    want = args[1] > 0 and "on" or "off"
-  end
-  if want and device:get_latest_state(comp_id, "switch", "switch") ~= want then
-    device.thread:call_with_delay(CMD_VERIFY_S, function()
-      local now = device:get_latest_state(comp_id, "switch", "switch")
-      if now ~= want then
-        log.warn(string.format("[st_bridge] %s: %s.%s had no effect in %ds (switch=%s), sending again",
-          tostring(device.label), cap_id, tostring(cmd_name), CMD_VERIFY_S, tostring(now)))
+    device.thread:call_with_delay(1.5, function()
+      if not current() or pending[comp_id] ~= token then return end
+      pending[comp_id] = nil
+      if device:get_latest_state(comp_id, "switch", "switch") == "on" then
         dispatch(cap_command)
       end
     end)
+    return
   end
+  dispatch(cap_command)
+  -- No delayed on/off retries: the original driver handles its own delivery,
+  -- and an automatic retry could override a newer MQTT or SmartThings command.
 end
 
 -- Broker settings. A private build bakes them into st_bridge_config.lua (build.py with
@@ -378,7 +454,7 @@ local function broker_from_prefs()
         host = clean(host),
         port = tonumber(p.stbMqttPort) or 1883,
         username = clean(p.stbMqttUser),
-        password = clean(p.stbMqttPass),
+        password = security.clean_password(p.stbMqttPass),
       }
     end
   end
@@ -401,13 +477,18 @@ function bridge.apply_broker()
     return
   end
   o.host, o.port, o.username, o.password = b.host, b.port or 1883, b.username, b.password
-  log.info("[st_bridge] broker set to " .. tostring(b.host) .. ":" .. tostring(o.port))
+  log.info("[st_bridge] broker settings changed")
   m:_drop()
 end
 
 local function hook_device(device)
   bridge.devices[device.id] = device
-  bridge.last_seen[device.id] = bridge.last_seen[device.id] or os.time() -- grace period after (re)start
+  -- Cached attributes are not evidence of a recent event after driver restart.
+  if tracked(device) then
+    local offline = health.evaluate(os.time(), bridge.last_seen[device.id], bridge.probed[device.id],
+      AVAIL_PROBE_S, AVAIL_OFFLINE_S)
+    bridge.offline[device.id] = offline or nil
+  end
   if device:get_field("st_bridge_hooked") then return end
   device:set_field("st_bridge_hooked", true)
 
@@ -425,12 +506,15 @@ local function hook_device(device)
     local ok, perr = pcall(function()
       bridge.events = bridge.events + 1
       seen(self)
+      if cap_id == "switch" and attr == "switch" and value == "off" then
+        invalidate_colour(self, component.id)
+      end
       bridge.publish_state(self, component.id, cap_id, attr, value)
     end)
-    if not ok then set_error("publish: " .. tostring(perr)) end
+    if not ok then set_error("publish") end
     for _, hook in ipairs(bridge.hooks) do
       local hok, herr = pcall(hook, self, component.id, cap_id, attr, value, prev)
-      if not hok then set_error("hook: " .. tostring(herr)) end
+      if not hok then set_error("hook") end
     end
     return event, err
   end)
@@ -458,14 +542,23 @@ function bridge.attach(driver)
   dispatcher.dispatch = function(self, drv, device, event, ...)
     if event == "init" or event == "added" then
       local ok, err = pcall(hook_device, device)
-      if not ok then set_error("hook: " .. tostring(err)) end
+      if not ok then set_error("hook") end
     end
     local ret = table.pack(orig_dispatch(self, drv, device, event, ...))
     if event == "infoChanged" then
+      if tracked(device) then
+        local offline = health.evaluate(os.time(), bridge.last_seen[device.id], bridge.probed[device.id],
+          AVAIL_PROBE_S, AVAIL_OFFLINE_S)
+        set_offline(device.id, offline)
+      elseif bridge.offline[device.id] then
+        set_offline(device.id, false)
+      end
       pcall(publish_discovery, device) -- label / profile may have changed
     elseif event == "removed" then
       pcall(remove_discovery, device.id)
       bridge.devices[device.id] = nil
+      bridge.pending_colour[device.id] = nil
+      bridge.last_event[device.id] = nil
       bridge.last_seen[device.id], bridge.probed[device.id], bridge.offline[device.id] = nil, nil, nil
     end
     if event == "init" or event == "added" or event == "infoChanged" or event == "removed" then
@@ -481,15 +574,15 @@ function bridge.attach(driver)
     username = b.username, password = b.password,
     keepalive = 60,
     will_topic = bridge.status_topic, will_payload = "offline",
-    on_connect = on_connect, on_message = on_message,
+    subscriptions = subscriptions, on_connect = on_connect, on_message = on_message,
   })
   bridge.mqtt:start()
   driver:call_on_schedule(60, function() pcall(publish_bridge_diag) end, "st_bridge diag")
   driver:call_on_schedule(AVAIL_CHECK_S, function()
     local ok, err = pcall(bridge.check_availability)
-    if not ok then set_error("availability: " .. tostring(err)) end
+    if not ok then set_error("availability") end
   end, "st_bridge availability")
-  log.info("[st_bridge] attached to " .. bridge.driver_name .. ", broker " .. tostring(b.host or "(from device settings)"))
+  log.info("[st_bridge] attached to " .. bridge.driver_name)
 end
 
 return bridge
