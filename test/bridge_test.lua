@@ -87,12 +87,13 @@ end
 
 -- fake driver ----------------------------------------------------------------
 local handled = {}
+local schedules = {}
 local lifecycle = {}
 function lifecycle:dispatch(driver, device, event) self.last = event; return "dispatched" end
 local driver = {
   NAME = "zigbee_switch",
   lifecycle_dispatcher = setmetatable({}, { __index = lifecycle }),
-  call_on_schedule = function() end,
+  call_on_schedule = function(_, interval, fn, name) schedules[name] = {interval=interval, fn=fn} end,
   handle_capability_command = function(drv, device, cmd, quiet) handled[#handled + 1] = cmd end,
 }
 
@@ -100,6 +101,7 @@ local driver = {
 local bridge = require "st_bridge"
 bridge.attach(driver)
 assert(#spawned == 3, "mqtt coroutines not started")
+assert(schedules["st_bridge availability"].interval == 10, "availability schedule interval")
 
 local lamp = new_device("dev-1", "Chamber lamp", { "switch", "switchLevel", "colorTemperature", "colorControl", "refresh" })
 local ret = driver.lifecycle_dispatcher:dispatch(driver, lamp, "init")
@@ -336,7 +338,7 @@ assert(find(pubs, "stb/plug-1/availability").payload == "offline" and find(pubs,
 local last_cfg = json.decode(find(pubs, "homeassistant/sensor/stb_plug-1_main_last_event/config").payload)
 assert(last_cfg.device_class == "timestamp" and last_cfg.availability_topic == bridge.status_topic)
 assert(not find(pubs, "stb/plug-1/last_event"), "invented timestamp from cache")
--- First check requests a refresh even before the initial 10-minute silence interval.
+-- First check requests a refresh immediately for an unobserved device.
 handled = {}
 bridge.check_availability()
 assert(#handled == 1 and handled[1].capability == "refresh", "initial refresh missing")
@@ -352,13 +354,14 @@ assert(pcfg.availability[2].topic == "stb/plug-1/availability" and pcfg.availabi
 local function avail(list, id) local p = find(list, "stb/" .. id .. "/availability"); return p and p.payload end
 
 handled = {}
-now = now + 300; bridge.check_availability()
+now = now + 29; bridge.check_availability()
 assert(#handled == 0 and #publishes() == 0, "nothing before the probe time")
-now = now + 400; bridge.check_availability()               -- 700 s silent
+now = now + 1; bridge.check_availability()                 -- 30 s silent
 assert(#handled == 1 and handled[1].capability == "refresh" and handled[1].command == "refresh", "probe sent")
-now = now + 120; bridge.check_availability()
-assert(#handled == 1, "probe not repeated within the probe interval")
-now = now + 400; bridge.check_availability()               -- 1220 s silent
+now = now + 29; bridge.check_availability()                -- 59 s silent
+assert(#handled == 1 and #publishes() == 0, "no premature probe or offline")
+now = now + 1; bridge.check_availability()                 -- 60 s silent
+assert(#handled == 2, "second probe at the offline threshold")
 pubs = publishes()
 assert(avail(pubs, "plug-1") == "offline" and avail(pubs, "child-1") == "offline", "offline incl. child")
 assert(avail(pubs, "sens-1") == nil and avail(pubs, "lan-1") == nil, "battery / LAN devices untouched")
@@ -366,7 +369,7 @@ assert(avail(pubs, "cov-1") == nil, "covers are not tracked (may not answer a re
 bridge.check_availability()
 assert(avail(publishes(), "plug-1") == nil, "offline published once")
 local probes_before = #handled
-now = now + 600; bridge.check_availability()
+now = now + 30; bridge.check_availability()
 assert(#handled == probes_before + 1, "offline device must keep being probed")
 publishes()
 -- discovery after reconnect keeps it offline

@@ -62,9 +62,11 @@ local CMD = "stbc"
 -- answer they are reported unavailable to HA (e.g. an unplugged plug). Battery devices
 -- sleep for hours, covers / sensors may not answer a refresh and LAN / virtual devices may
 -- legitimately stay silent, so they are always "online"; Edge children follow their parent.
-local AVAIL_CHECK_S = 120
-local AVAIL_PROBE_S = 600
-local AVAIL_OFFLINE_S = 1200
+-- Fast local supervision for mains switch-like devices only.
+-- The offline threshold is measured from the last emitted event, not the last probe.
+local AVAIL_CHECK_S = 10
+local AVAIL_PROBE_S = 30
+local AVAIL_OFFLINE_S = 60
 
 local function set_error(code)
   local msg = security.bridge_error(code)
