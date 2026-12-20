@@ -27,7 +27,7 @@ local function packet(first_byte, body)
 end
 
 --- opts: host, port, client_id, username, password, keepalive,
----       will_topic, will_payload, on_connect(client), on_message(topic, payload)
+---       will_topic, will_payload, on_connect(client), on_message(topic, payload, retained)
 function M.new(opts)
   local self = setmetatable({}, M)
   self.opts = opts
@@ -158,7 +158,7 @@ function M:_session()
       local pos = 3 + tlen
       if ((t >> 1) & 0x03) > 0 then pos = pos + 2 end -- packet id for QoS>0
       if o.on_message then
-        local mok, merr = pcall(o.on_message, topic, b:sub(pos))
+        local mok, merr = pcall(o.on_message, topic, b:sub(pos), (t & 1) == 1)
         if not mok then log.error("[st_bridge] on_message: " .. tostring(merr)) end
       end
     end
@@ -198,3 +198,4 @@ function M:start()
 end
 
 return M
+

@@ -1,0 +1,41 @@
+name: TH01 and MQTT regression
+on:
+  push:
+    branches: [feature/th01-reporting]
+  pull_request:
+    paths:
+      - 'bridge/**'
+      - 'patches/zigbee-humidity-sensor/**'
+      - 'test/**'
+      - 'build.py'
+      - '.github/workflows/th01-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.3 lua-dkjson python3-yaml
+      - name: Run isolated regressions
+        run: |
+          set -e
+          for test in test/*_test.lua; do
+            lua5.3 -e 'package.loaded.socket={}' "$test"
+          done
+      - name: Fetch upstream humidity driver
+        run: |
+          mkdir -p vendor/SmartThingsEdgeDrivers
+          git -C vendor/SmartThingsEdgeDrivers init
+          git -C vendor/SmartThingsEdgeDrivers remote add origin https://github.com/SmartThingsCommunity/SmartThingsEdgeDrivers.git
+          git -C vendor/SmartThingsEdgeDrivers config core.sparseCheckout true
+          echo /drivers/SmartThings/zigbee-humidity-sensor/ > vendor/SmartThingsEdgeDrivers/.git/info/sparse-checkout
+          git -C vendor/SmartThingsEdgeDrivers fetch --depth 1 --filter=blob:none origin f285bd034798c4cd76b3f91ea72021b1bbe7e591
+          git -C vendor/SmartThingsEdgeDrivers checkout FETCH_HEAD
+      - name: Build and syntax-check public humidity driver
+        run: |
+          python3 build.py vendor/SmartThingsEdgeDrivers/drivers/SmartThings/zigbee-humidity-sensor --public
+          find build/public/zigbee-humidity-sensor-mqtt/src -name '*.lua' -print0 | xargs -0 -n1 luac5.3 -p

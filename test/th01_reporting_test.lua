@@ -22,10 +22,7 @@ d.preferences={th01TempMin=10,th01TempMax=300,th01TempChange=1}
 local config=m.configuration(d,original)
 assert(config[1].maximum_interval==300 and config[1].reportable_change==10)
 assert(config[2]==battery and original[1].maximum_interval==7200)
-m.info_changed(nil,d,nil,{old_st_store={preferences={}}})
-assert(#d.sent==1 and d.sent[1].cluster==1026 and d.sent[1].change==10)
-m.info_changed(nil,d,nil,{old_st_store={preferences=d.preferences}})
-assert(#d.sent==1)
+assert(#m.configuration(d,{battery})==3)
 local invalid=m.values({th01TempMin=300,th01TempMax=60,th01TempChange=99})
 assert(invalid[1].minimum_interval==10 and invalid[1].maximum_interval==7200 and invalid[1].reportable_change==50)
 d.preferences={}
@@ -33,6 +30,6 @@ m.migrate(d)
 assert(d.metadata.profile=="humidity-temp-battery-th01")
 d.model="SNZB-02P"
 assert(m.configuration(d,original)==original)
-m.info_changed(nil,d,nil,{})
-assert(#d.sent==1)
+assert(#d.sent==0)
 print("OK - TH01 reporting tests passed")
+

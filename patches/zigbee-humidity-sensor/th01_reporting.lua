@@ -33,18 +33,22 @@ function th01.values(p)
   }
 end
 
-function th01.configuration(device, original)
+function th01.configuration(device, original, preferences)
   if not th01.matches(device) then return original end
-  local result = {}
-  local custom = th01.values(device.preferences)
+  local result, seen = {}, {}
+  local custom = th01.values(preferences or device.preferences)
   for _, attr in ipairs(original or {}) do
     local replacement = attr
-    for _, candidate in ipairs(custom) do
+    for i, candidate in ipairs(custom) do
       if attr.cluster == candidate.cluster and attr.attribute == candidate.attribute then
         replacement = candidate
+        seen[i] = true
       end
     end
     result[#result + 1] = replacement
+  end
+  for i, candidate in ipairs(custom) do
+    if not seen[i] then result[#result + 1] = candidate end
   end
   return result
 end
@@ -52,22 +56,6 @@ end
 function th01.migrate(device)
   if th01.matches(device) and (device.preferences or {}).th01TempMin == nil then
     device:try_update_metadata({profile = "humidity-temp-battery-th01"})
-  end
-end
-
-function th01.info_changed(driver, device, event, args)
-  if not th01.matches(device) then return end
-  local previous = th01.values(args and args.old_st_store and args.old_st_store.preferences)
-  local current = th01.values(device.preferences)
-  local attributes = {temperature.attributes.MeasuredValue, humidity.attributes.MeasuredValue}
-  for i, attr in ipairs(current) do
-    local old = previous[i]
-    if attr.minimum_interval ~= old.minimum_interval or attr.maximum_interval ~= old.maximum_interval
-        or attr.reportable_change ~= old.reportable_change then
-      device:add_configured_attribute(attr)
-      device:send(attributes[i]:configure_reporting(device, attr.minimum_interval,
-        attr.maximum_interval, attr.reportable_change))
-    end
   end
 end
 

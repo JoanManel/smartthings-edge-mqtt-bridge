@@ -298,6 +298,17 @@ assert(#handled == 0, "extra message must not reach the command dispatcher")
 lamp._state.main.switch.switch = "on" -- (no on/off check)
 msg("stbc/dev-1/main/switch/cmd", "on")
 assert(#handled == 1 and #got == 1, "command path still works")
+local config_messages = {}
+bridge.subscribe("stbc/+/config/+", function(topic, payload, retained)
+  config_messages[#config_messages+1] = {topic, payload, retained}
+end)
+msg("stbc/dev-1/config/set", "{}", true)
+assert(#config_messages==1 and config_messages[1][3]==true, "retained configuration routed")
+msg("stbc/dev-1/main/switch/cmd", "on")
+assert(#handled==2 and #config_messages==1, "configuration filter must not swallow capability commands")
+msg("stbc/dev-1/config/set/extra", "{}")
+assert(#config_messages==1, "filter must match exact levels")
+
 bridge.skip_discovery = function() return true end
 msg("homeassistant/status", "online")
 for _, p in ipairs(publishes()) do
@@ -381,3 +392,4 @@ end
 
 
 print("OK - all st_bridge tests passed")
+

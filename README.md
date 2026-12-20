@@ -190,6 +190,53 @@ Notes from deployment:
   can fail with a 404, and that version then cannot be installed.
 - After about 10 uploads in a row the API rate-limits (`TooManyRequestError`); wait a few minutes.
 
+## eWeLink TH01 reporting via MQTT
+
+Only eWeLink TH01 devices expose this configuration protocol. Send non-retained
+messages, using the device ID from its existing `stb/<id>/main/...` topics.
+
+| Topic | Payload / purpose |
+| --- | --- |
+| `stbc/<id>/config/get` | Empty payload; read current Zigbee reporting configuration, without writing |
+| `stbc/<id>/config/set` | JSON partial update of reporting settings; configure and read back |
+| `stb/<id>/config/state` | Retained JSON with desired and actual reporting values, per-cluster status, Zigbee status codes and attempt count |
+| `stb/<id>/config/result` | Non-retained operation outcome (pending, verified, unverified, rejected, busy) |
+
+Example set payload (seconds, degrees Celsius and relative-humidity percentage points):
+
+```json
+{
+  "temperature": {"min_interval": 10, "max_interval": 300, "reportable_change": 0.1},
+  "humidity": {"min_interval": 10, "max_interval": 7200, "reportable_change": 3}
+}
+```
+
+All fields are optional but at least one must be supplied. Minimum intervals
+are 10–300 s, maximum intervals 60–7200 s, temperature change 0.1–2.0 °C
+in 0.1 °C steps and humidity change 1–10 %RH in whole percentage points.
+Invalid updates are rejected atomically; minimum must not exceed maximum.
+A new set/get is rejected as busy during an outstanding operation.
+Commands delivered by the broker as retained replays are rejected.
+
+Desired values persist on the hub across driver restarts. SmartThings
+preferences remain editable: changing a reporting preference overrides the
+corresponding MQTT value. MQTT does not edit the preference displayed in the
+SmartThings app; consult MQTT state to see the current desired configuration.
+If interval bounds conflict after an app edit, the app interval pair takes
+precedence. Actual values are not persisted: use get after restarting.
+
+The driver sends ConfigureReporting and reads the configuration back using
+ReadReportingConfiguration for temperature and humidity independently. A
+ConfigureReporting ACK alone does not establish verification. A successful
+readback matching the desired values is marked verified; different values,
+explicit Zigbee errors and no response are shown separately. Three attempts
+per cluster at most, with a 120-second timeout; a new measurement report
+can accelerate a pending retry after 30 seconds. Sleeping sensors may need
+to be woken using the device's normal wake procedure. No periodic writes
+continue after the operation is finished. Configuration readback verifies
+the values returned by firmware, not the physical reporting behaviour.
+A real sensor trace is still required to establish the 0.1 °C threshold.
+
 ## License and credits
 
 Apache License 2.0, see `LICENSE` and `NOTICE`. The drivers are built from
@@ -197,3 +244,4 @@ Apache License 2.0, see `LICENSE` and `NOTICE`. The drivers are built from
 (© SmartThings, Apache 2.0) and [Edge-Drivers-Beta](https://github.com/Mariano-Github/Edge-Drivers-Beta)
 (© Mariano Colmenarejo, Apache 2.0). All credit for the device support goes to them. This project only
 adds the MQTT bridge and the patches listed above.
+

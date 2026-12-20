@@ -27,7 +27,8 @@ local bridge = {
   last_error = "",
   logs = {},      -- last warn/error lines of the whole driver (hub logcat is LAN-only)
   hooks = {},     -- driver-specific patches: fn(device, comp_id, cap_id, attr, value, prev)
-  extra = {},     -- own drivers' extra subscriptions: { filter, prefix, fn(topic, payload) }
+  extra = {},     -- own drivers' extra subscriptions: { filter, fn(topic, payload, retained) }
+  discovery_hooks = {}, -- publish driver-specific state on discovery/reconnect
   last_seen = {}, -- device_id -> os.time() of its last emitted event (availability)
   probed = {},    -- device_id -> os.time() of the last refresh sent to a silent device
   offline = {},   -- device_id -> true while reported unavailable to HA
@@ -39,11 +40,27 @@ function bridge.on_event(fn)
   bridge.hooks[#bridge.hooks + 1] = fn
 end
 
---- Extra MQTT subscription for an own driver (e.g. "stmirror/+/motion"). The filter may
---- only use "+" / "#" after its last fixed "/" segment; messages are routed by that prefix.
+--- Extra MQTT subscriptions, matched by MQTT topic levels (not just a prefix).
 function bridge.subscribe(filter, fn)
-  local prefix = filter:match("^([^+#]*)")
-  bridge.extra[#bridge.extra + 1] = { filter = filter, prefix = prefix, fn = fn }
+  bridge.extra[#bridge.extra + 1] = { filter = filter, fn = fn }
+end
+
+local function topic_matches(filter, topic)
+  local function levels(s)
+    local result = {}
+    for part in (s .. "/"):gmatch("(.-)/") do result[#result + 1] = part end
+    return result
+  end
+  local f, t = levels(filter), levels(topic)
+  for i, part in ipairs(f) do
+    if part == "#" then return i == #f end
+    if t[i] == nil or (part ~= "+" and part ~= t[i]) then return false end
+  end
+  return #f == #t
+end
+
+function bridge.on_discovery(fn)
+  bridge.discovery_hooks[#bridge.discovery_hooks + 1] = fn
 end
 
 local STATE = "stb"
@@ -235,6 +252,10 @@ local function publish_discovery(device)
   bridge.topics[device.id] = topics
   publish_availability(device)
   publish_current_state(device)
+  for _, hook in ipairs(bridge.discovery_hooks) do
+    local ok, err = pcall(hook, device)
+    if not ok then set_error("discovery hook: " .. tostring(err)) end
+  end
 end
 
 local function remove_discovery(device_id)
@@ -279,7 +300,9 @@ end
 local function on_connect(m)
   m:publish(bridge.status_topic, "online", true)
   local topics = { CMD .. "/#", "homeassistant/status" }
-  for _, e in ipairs(bridge.extra) do topics[#topics + 1] = e.filter end
+  for _, e in ipairs(bridge.extra) do
+    if e.filter:sub(1, #CMD + 1) ~= CMD .. "/" then topics[#topics + 1] = e.filter end
+  end
   m:subscribe(topics)
   publish_bridge_discovery()
   for _, device in pairs(bridge.devices) do publish_discovery(device) end
@@ -294,7 +317,7 @@ local function parse_args(cap_id, command, payload)
   return command, { v }
 end
 
-local function on_message(topic, payload)
+local function on_message(topic, payload, retained)
   if topic == "homeassistant/status" then
     if payload == "online" then
       publish_bridge_discovery()
@@ -303,8 +326,8 @@ local function on_message(topic, payload)
     return
   end
   for _, e in ipairs(bridge.extra) do
-    if topic:sub(1, #e.prefix) == e.prefix then
-      local ok, err = pcall(e.fn, topic, payload)
+    if topic_matches(e.filter, topic) then
+      local ok, err = pcall(e.fn, topic, payload, retained)
       if not ok then set_error("extra " .. topic .. ": " .. tostring(err)) end
       return
     end
@@ -493,3 +516,4 @@ function bridge.attach(driver)
 end
 
 return bridge
+

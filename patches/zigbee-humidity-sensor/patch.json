@@ -6,6 +6,10 @@
       "to": "src/th01_reporting.lua"
     },
     {
+      "add": "th01_control.lua",
+      "to": "src/th01_control.lua"
+    },
+    {
       "copy": "profiles/humidity-temp-battery.yml",
       "to": "profiles/humidity-temp-battery-th01.yml"
     },
@@ -27,17 +31,27 @@
     {
       "file": "src/init.lua",
       "old": "local configurationMap = require \"configurations\"",
-      "new": "local configurationMap = require \"configurations\"\nlocal th01 = require \"th01_reporting\""
+      "new": "local configurationMap = require \"configurations\"\nlocal th01 = require \"th01_reporting\"\nlocal control = require \"th01_control\""
     },
     {
       "file": "src/init.lua",
       "old": "local configuration = configurationMap.get_device_configuration(device)",
-      "new": "local configuration = th01.configuration(device, configurationMap.get_device_configuration(device))\n  th01.migrate(device)"
+      "new": "local configuration = control.configuration(device, configurationMap.get_device_configuration(device))\n  th01.migrate(device)"
     },
     {
       "file": "src/init.lua",
       "old": "    added = added_handler,",
-      "new": "    added = added_handler,\n    infoChanged = th01.info_changed,"
+      "new": "    added = added_handler,\n    infoChanged = control.info_changed,"
+    },
+    {
+      "file": "src/init.lua",
+      "old": "  zigbee_handlers = {",
+      "new": "  zigbee_handlers = {\n    global = control.global_handlers,"
+    },
+    {
+      "file": "src/init.lua",
+      "old": "driver:run()",
+      "new": "control.attach()\ndriver:run()"
     }
   ]
 }
