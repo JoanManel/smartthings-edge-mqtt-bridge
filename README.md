@@ -241,7 +241,67 @@ can accelerate a pending retry after 30 seconds. Sleeping sensors may need
 to be woken using the device's normal wake procedure. No periodic writes
 continue after the operation is finished. Configuration readback verifies
 the values returned by firmware, not the physical reporting behaviour.
-A real sensor trace is still required to establish the 0.1 °C threshold.
+See the physical validation below for the observed 0.1 °C reports and
+device-dependent timing limitations.
+
+### Physical validation (2026-12-20)
+
+Tested on one eWeLink TH01 using driver code commit `8bfc0e8` (installed
+driver version `2026-12-20T19:32:20.318009257`). Before the MQTT update, a
+Zigbee readback reported temperature min/max intervals of 10/7200 s and a
+0.5 °C change threshold. The temperature-only MQTT request was:
+
+```json
+{"temperature":{"min_interval":10,"max_interval":300,"reportable_change":0.1}}
+```
+
+The first attempt returned Zigbee configure and read status 0 (success),
+actual values matching the request, and result `verified`. Only temperature
+was requested; humidity was not rewritten. In an earlier readback, humidity
+was verified at 10/7200 s and 3 %RH.
+
+After warming the sensor and allowing it to cool, the live MQTT subscription
+(excluding retained messages) and SmartThings Edge Zigbee log contained
+the following 18 matching temperature reports. The log identified
+TemperatureMeasurement (cluster 0x0402), ReportAttribute (command 0x0A),
+MeasuredValue (attribute 0x0000). Times below are local (UTC+01:00),
+rounded/truncated to the seconds shown by the MQTT client.
+
+| Time | Temperature (°C) | Change (°C) | Interval (s) |
+| --- | ---: | ---: | ---: |
+| 20:46:47 | 27.40 | — | — |
+| 20:48:47 | 25.72 | -1.68 | 120 |
+| 20:50:47 | 24.55 | -1.17 | 120 |
+| 20:52:47 | 23.66 | -0.89 | 120 |
+| 20:54:48 | 23.00 | -0.66 | 121 |
+| 20:56:48 | 22.49 | -0.51 | 120 |
+| 20:58:48 | 22.03 | -0.46 | 120 |
+| 21:00:48 | 21.62 | -0.41 | 120 |
+| 21:02:48 | 21.30 | -0.32 | 120 |
+| 21:05:37 | 20.95 | -0.35 | 169 |
+| 21:07:06 | 20.85 | -0.10 | 89 |
+| 21:08:37 | 20.64 | -0.21 | 91 |
+| 21:10:38 | 20.48 | -0.16 | 121 |
+| 21:12:37 | 20.32 | -0.16 | 119 |
+| 21:14:37 | 20.20 | -0.12 | 120 |
+| 21:16:37 | 20.08 | -0.12 | 120 |
+| 21:18:37 | 19.97 | -0.11 | 120 |
+| 21:22:47 | 19.87 | -0.10 | 250 |
+
+**Findings:** the configured 0.1 °C threshold is consistent with the physical
+reports, including two consecutive-value differences of exactly 0.10 °C.
+All 18 temperature values observed in the Zigbee log reached MQTT. Thirteen
+of the 17 intervals were 119–121 s, and all observed intervals were below
+the configured 300 s maximum.
+
+**Limitations:** the 10 s minimum is not a guaranteed sample or report
+period. The observed roughly two-minute cadence suggests device-side
+sampling/report scheduling, but its exact firmware mechanism is unknown.
+The trace does not establish a strict threshold boundary (no controlled
+sub-threshold stimulus), behavior at constant temperature for the full
+maximum interval, measurement accuracy, battery-life impact, or behavior
+of other TH01 firmware revisions. No claim is made that the sensor can
+report every 10 s.
 
 ## License and credits
 
