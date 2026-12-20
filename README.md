@@ -211,7 +211,10 @@ Example set payload (seconds, degrees Celsius and relative-humidity percentage p
 }
 ```
 
-All fields are optional but at least one must be supplied. Minimum intervals
+All fields are optional but at least one must be supplied. Only groups with
+at least one supplied field are written and read back for a set, even if the
+requested value equals the previous desired value. Get reads both groups.
+Minimum intervals
 are 10–300 s, maximum intervals 60–7200 s, temperature change 0.1–2.0 °C
 in 0.1 °C steps and humidity change 1–10 %RH in whole percentage points.
 Invalid updates are rejected atomically; minimum must not exceed maximum.
@@ -226,7 +229,10 @@ If interval bounds conflict after an app edit, the app interval pair takes
 precedence. Actual values are not persisted: use get after restarting.
 
 The driver sends ConfigureReporting and reads the configuration back using
-ReadReportingConfiguration for temperature and humidity independently. A
+ReadReportingConfiguration for temperature and humidity sequentially (one cluster in flight, the next
+queued until completion or timeout). State includes the requested groups and
+the active cluster; an untouched group retains its previous observation and
+is not counted in the current operation result. A
 ConfigureReporting ACK alone does not establish verification. A successful
 readback matching the desired values is marked verified; different values,
 explicit Zigbee errors and no response are shown separately. Three attempts

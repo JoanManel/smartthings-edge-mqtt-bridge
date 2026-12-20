@@ -74,10 +74,10 @@ function control.validate(p, payload)
   if type(payload)~="table" then return nil,"expected JSON object" end
   local next_p={}
   for k,v in pairs(p) do next_p[k]=v end
-  local count=0
+  local count,selected=0,{}
   for name,fields in pairs(payload) do
-    local s
-    for _,candidate in ipairs(specs) do if name==candidate.name then s=candidate end end
+    local s,index
+    for i,candidate in ipairs(specs) do if name==candidate.name then s,index=candidate,i end end
     if not s or type(fields)~="table" then return nil,"unknown or invalid group: "..tostring(name) end
     for key,v in pairs(fields) do
       local suffix,lo,hi,scale
@@ -92,13 +92,14 @@ function control.validate(p, payload)
       if math.abs(n-rounded)>1e-8 or rounded<lo or rounded>hi then return nil,"out of range or precision: "..key end
       next_p[s.prefix..suffix]=rounded
       count=count+1
+      selected[index]=true
     end
   end
   if count==0 then return nil,"empty update" end
   for _,s in ipairs(specs) do
     if next_p[s.prefix.."Min"]>next_p[s.prefix.."Max"] then return nil,"min_interval exceeds max_interval" end
   end
-  return next_p
+  return next_p,nil,selected
 end
 
 local function runtime(device)
@@ -116,6 +117,11 @@ local function state(device)
   local p=desired(device)
   local r=runtime(device)
   local out={desired={},actual={},status={},configure_status={},read_status={},attempts={}}
+  if r then
+    out.requested={}
+    for i,s in ipairs(specs) do if r.selected[i] then out.requested[#out.requested+1]=s.name end end
+    if r.current then out.active_cluster=specs[r.current].name end
+  end
   for i,a in ipairs(th01.values(p)) do
     local name=specs[i].name
     out.desired[name]=public(a)
@@ -139,19 +145,29 @@ local function result(device,status,reason)
   publish(device,"result",{status=status,reason=reason},false)
 end
 
+-- Only one cluster may have an in-flight Zigbee operation. A completed
+-- cluster advances the queue, even when it timed out or returned an error.
+local attempt
 local function active(r)
-  if not r then return false end
-  for _,slot in ipairs(r.slots) do if not slot.done then return true end end
-  return false
+  return r and r.current~=nil
 end
 
-local function update(device,r)
-  publish_state(device)
-  if not active(r) then
-    local ok=true
-    for _,slot in ipairs(r.slots) do if slot.status~="verified" then ok=false end end
-    result(device,ok and "verified" or "unverified",r.mode)
+local function advance(device,r)
+  if runtime(device)~=r or bridge.devices[device.id]~=device then return end
+  r.current=nil
+  for i=1,#specs do
+    if r.selected[i] and not r.slots[i].done then
+      r.current=i
+      attempt(device,r,i)
+      return
+    end
   end
+  publish_state(device)
+  local ok=true
+  for i=1,#specs do
+    if r.selected[i] and r.slots[i].status~="verified" then ok=false end
+  end
+  result(device,ok and "verified" or "unverified",r.mode)
 end
 
 -- Build the request from the SDK-generated attribute read envelope; this
@@ -166,22 +182,21 @@ local function read_message(device,s)
   return msg
 end
 
-local attempt
 local function send_read(device,r,i,token)
   local slot=r.slots[i]
-  if bridge.devices[device.id]~=device or runtime(device)~=r or slot.done or slot.attempts~=token or slot.phase~="configure" then return end
+  if bridge.devices[device.id]~=device or runtime(device)~=r or r.current~=i or slot.done or slot.attempts~=token or slot.phase~="configure" then return end
   slot.phase="read"
   device:send(read_message(device,specs[i]))
 end
 
 attempt=function(device,r,i)
-  if bridge.devices[device.id]~=device or runtime(device)~=r then return end
+  if bridge.devices[device.id]~=device or runtime(device)~=r or r.current~=i then return end
   local slot=r.slots[i]
   if slot.done then return end
   if slot.attempts>=MAX_ATTEMPTS then
     slot.done=true
     if slot.status=="pending" then slot.status="timeout" end
-    update(device,r)
+    advance(device,r)
     return
   end
   slot.attempts=slot.attempts+1
@@ -207,24 +222,48 @@ attempt=function(device,r,i)
   publish_state(device)
 end
 
-local function start(device,mode,p)
-  local r={mode=mode,attributes=th01.values(p),slots={}}
-  for i=1,#specs do r.slots[i]={status="pending",attempts=0} end
+local function start(device,mode,p,selected)
+  local previous=runtime(device)
+  local r={mode=mode,attributes=th01.values(p),slots={},selected=selected or {true,true}}
+  for i=1,#specs do
+    if r.selected[i] then
+      r.slots[i]={status="queued",attempts=0}
+    elseif previous and previous.slots[i] and previous.slots[i].done then
+      -- Retain the previous observation of an untouched cluster; it is not
+      -- part of this operation's result and does not trigger a write/read.
+      r.slots[i]=previous.slots[i]
+    else
+      r.slots[i]={status="unknown",done=true}
+    end
+  end
   device:set_field(RUNTIME,r)
   result(device,"pending",mode)
-  for i=1,#specs do attempt(device,r,i) end
+  advance(device,r)
 end
 
 function control.info_changed(_,device,_,args)
   if not th01.matches(device) then return end
   local previous=flat(args and args.old_st_store and args.old_st_store.preferences)
   local current=flat(device.preferences)
-  local changed=false
-  for k,v in pairs(current) do if previous[k]~=v then changed=true end end
-  if not changed then return end
+  local selected={}
+  for i,s in ipairs(specs) do
+    for _,suffix in ipairs({"Min","Max","Change"}) do
+      local k=s.prefix..suffix
+      if previous[k]~=current[k] then selected[i]=true end
+    end
+  end
+  if not next(selected) then return end
+  -- If an app edit supersedes an in-flight operation, also finish its
+  -- outstanding clusters, with the new desired values.
+  local r=runtime(device)
+  if active(r) then
+    for i=1,#specs do
+      if r.selected[i] and not r.slots[i].done then selected[i]=true end
+    end
+  end
   local p,prefs=desired(device)
   save(device,p,prefs)
-  start(device,"set",p)
+  start(device,"set",p,selected)
 end
 
 local function on_command(topic,payload,retained)
@@ -237,15 +276,17 @@ local function on_command(topic,payload,retained)
     if command~="get" and command~="set" then return end
     if active(runtime(device)) then result(device,"busy","reporting operation in progress"); return end
     local p,prefs=desired(device)
+    local selected
     if command=="set" then
       local ok,input=pcall(json.decode,payload)
       if not ok then result(device,"rejected","invalid JSON"); return end
-      local validated,err=control.validate(p,input)
+      local validated,err,groups=control.validate(p,input)
       if not validated then result(device,"rejected",err); return end
       p=validated
+      selected=groups
       save(device,p,prefs)
     end
-    start(device,command,p)
+    start(device,command,p,selected)
   end)
 end
 
@@ -253,7 +294,7 @@ local function matching_slot(device,i,rx)
   if not th01.matches(device) then return end
   local r=runtime(device)
   local slot=r and r.slots[i]
-  if not slot or slot.done then return end
+  if not slot or r.current~=i or slot.done then return end
   if val(rx.address_header.src_endpoint)~=device:get_endpoint(specs[i].cluster.ID) then return end
   return r,slot
 end
@@ -294,7 +335,7 @@ local function read_response(i)
         if r.mode=="set" and slot.configure_status and slot.configure_status~=0 then slot.status="configure_error" end
         slot.done=true
       end
-      if slot.done then update(device,r); return end
+      if slot.done then advance(device,r); return end
     end
   end
 end
@@ -318,9 +359,9 @@ function control.attach()
     if not active(r) then return end
     -- A report is an opportunity to reach a sleepy sensor, but never retry
     -- more than three times per cluster or too soon after the last attempt.
-    for i,slot in ipairs(r.slots) do
-      if not slot.done and slot.attempts<MAX_ATTEMPTS and os.time()-slot.last_attempt>=30 then attempt(device,r,i) end
-    end
+    local i=r.current
+    local slot=r.slots[i]
+    if not slot.done and slot.attempts<MAX_ATTEMPTS and os.time()-slot.last_attempt>=30 then attempt(device,r,i) end
   end)
 end
 
