@@ -1,0 +1,43 @@
+{
+  "_comment": "TH01-only configurable Zigbee reporting; retain upstream defaults.",
+  "ops": [
+    {
+      "add": "th01_reporting.lua",
+      "to": "src/th01_reporting.lua"
+    },
+    {
+      "copy": "profiles/humidity-temp-battery.yml",
+      "to": "profiles/humidity-temp-battery-th01.yml"
+    },
+    {
+      "file": "profiles/humidity-temp-battery-th01.yml",
+      "old": "name: humidity-temp-battery\n",
+      "new": "name: humidity-temp-battery-th01\n"
+    },
+    {
+      "file": "profiles/humidity-temp-battery-th01.yml",
+      "old": "deviceConfig:\n",
+      "new": "  - name: th01TempMin\n    title: \"Temperature minimum interval (s)\"\n    description: \"Reporting setting for this sensor.\"\n    required: false\n    preferenceType: integer\n    definition:\n      minimum: 10\n      maximum: 300\n      default: 10\n  - name: th01TempMax\n    title: \"Temperature maximum interval (s)\"\n    description: \"Reporting setting for this sensor.\"\n    required: false\n    preferenceType: integer\n    definition:\n      minimum: 60\n      maximum: 7200\n      default: 7200\n  - name: th01TempChange\n    title: \"Temperature change (0.1 C units)\"\n    description: \"1 = 0.1 C; 5 = 0.5 C.\"\n    required: false\n    preferenceType: integer\n    definition:\n      minimum: 1\n      maximum: 20\n      default: 5\n  - name: th01HumidityMin\n    title: \"Humidity minimum interval (s)\"\n    description: \"Reporting setting for this sensor.\"\n    required: false\n    preferenceType: integer\n    definition:\n      minimum: 10\n      maximum: 300\n      default: 10\n  - name: th01HumidityMax\n    title: \"Humidity maximum interval (s)\"\n    description: \"Reporting setting for this sensor.\"\n    required: false\n    preferenceType: integer\n    definition:\n      minimum: 60\n      maximum: 7200\n      default: 7200\n  - name: th01HumidityChange\n    title: \"Humidity change (% RH)\"\n    description: \"Reporting setting for this sensor.\"\n    required: false\n    preferenceType: integer\n    definition:\n      minimum: 1\n      maximum: 10\n      default: 3\ndeviceConfig:\n"
+    },
+    {
+      "file": "fingerprints.yml",
+      "old": "    model: TH01\n    deviceProfileName: humidity-temp-battery\n",
+      "new": "    model: TH01\n    deviceProfileName: humidity-temp-battery-th01\n"
+    },
+    {
+      "file": "src/init.lua",
+      "old": "local configurationMap = require \"configurations\"",
+      "new": "local configurationMap = require \"configurations\"\nlocal th01 = require \"th01_reporting\""
+    },
+    {
+      "file": "src/init.lua",
+      "old": "local configuration = configurationMap.get_device_configuration(device)",
+      "new": "local configuration = th01.configuration(device, configurationMap.get_device_configuration(device))\n  th01.migrate(device)"
+    },
+    {
+      "file": "src/init.lua",
+      "old": "    added = added_handler,",
+      "new": "    added = added_handler,\n    infoChanged = th01.info_changed,"
+    }
+  ]
+}
