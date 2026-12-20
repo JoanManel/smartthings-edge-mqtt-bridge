@@ -244,6 +244,63 @@ the values returned by firmware, not the physical reporting behaviour.
 See the physical validation below for the observed 0.1 °C reports and
 device-dependent timing limitations.
 
+### Home Assistant configuration entities
+
+MQTT discovery creates ten additional entities on the existing TH01 device,
+without changing the original temperature/humidity entities or requiring
+Home Assistant YAML:
+
+- Six configuration numbers: minimum and maximum reporting intervals and
+  reporting threshold for temperature and humidity. The numbers show the
+  requested/desired values, not verified Zigbee values.
+- Two diagnostic reporting-status sensors (temperature and humidity).
+  Their extra attributes contain the last effective min/max interval and
+  reportable change read from the device, when available. They are absent
+  when readback is unknown or unavailable.
+- A configuration button, **Read reporting configuration**, which reads both
+  clusters without writing.
+- A diagnostic operation-result sensor showing the most recently received
+  result and its reason. Results are not retained, so this sensor may be
+  unknown after Home Assistant restarts.
+
+Each number sends a non-retained JSON partial update to the existing set
+topic. The driver validates and serializes the operation; wait until it
+finishes before changing the next field. If the requested minimum and maximum
+would conflict, adjust the bounds in an order that keeps them valid, or use
+one atomic MQTT set. A desired setting is not a confirmation: check the
+reporting-status sensor for `verified` and inspect its readback attributes.
+Busy/rejected requests do not change desired values. Discovery/reconnection
+only republishes state and entity definitions; it does not write Zigbee
+configuration or initiate a read.
+
+On installations using a restricted broker ACL, the bridge account must be
+allowed to read the existing get/set command topics and write the state/result
+topics, as well as publish the following retained discovery definitions.
+Replace `<id>` with the SmartThings device ID; grant only the needed topics
+to that device's bridge account. For example, with Mosquitto ACL syntax:
+
+```text
+topic read stbc/<id>/config/get
+topic read stbc/<id>/config/set
+topic write stb/<id>/config/state
+topic write stb/<id>/config/result
+topic write homeassistant/number/stb_<id>_th01_temperature_min_interval/config
+topic write homeassistant/number/stb_<id>_th01_temperature_max_interval/config
+topic write homeassistant/number/stb_<id>_th01_temperature_reportable_change/config
+topic write homeassistant/number/stb_<id>_th01_humidity_min_interval/config
+topic write homeassistant/number/stb_<id>_th01_humidity_max_interval/config
+topic write homeassistant/number/stb_<id>_th01_humidity_reportable_change/config
+topic write homeassistant/sensor/stb_<id>_th01_temperature_status/config
+topic write homeassistant/sensor/stb_<id>_th01_humidity_status/config
+topic write homeassistant/sensor/stb_<id>_th01_result/config
+topic write homeassistant/button/stb_<id>_th01_read/config
+```
+
+The Home Assistant MQTT account needs permission to read these discovery and
+state topics and publish get/set commands. Existing broader permissions
+may already cover the listed topics. The common bridge/device availability
+topics are unchanged.
+
 ### Physical validation (2026-12-20)
 
 Tested on one eWeLink TH01 using driver code commit `8bfc0e8` (installed

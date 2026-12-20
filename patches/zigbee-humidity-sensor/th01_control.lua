@@ -345,10 +345,70 @@ for i,s in ipairs(specs) do
   control.global_handlers[s.cluster.ID]={[0x07]=configure_response(i),[0x09]=read_response(i)}
 end
 
+-- All entities share the existing HA device and MQTT configuration protocol.
+-- Number states represent desired settings; only the diagnostic sensors
+-- expose readback and verification status. No optimistic or retained writes.
+local function discover(device)
+  local mqtt=bridge.mqtt
+  if not mqtt or not mqtt.connected then return end
+  local st="stb/"..device.id.."/config/"
+  local cmd="stbc/"..device.id.."/config/"
+  local topics=bridge.topics and bridge.topics[device.id]
+  local dev={identifiers={"stb_"..device.id},name=device.label or device.id,
+    manufacturer=device:get_manufacturer(),model=device:get_model(),via_device=bridge.bridge_id}
+  local function add(domain,key,payload)
+    local uid="stb_"..device.id.."_th01_"..key
+    local topic="homeassistant/"..domain.."/"..uid.."/config"
+    payload.unique_id=uid
+    payload.device=dev
+    payload.availability={{topic=bridge.status_topic},{topic="stb/"..device.id.."/availability"}}
+    payload.availability_mode="all"
+    mqtt:publish(topic,json.encode(payload),true)
+    if topics then topics[#topics+1]=topic end
+  end
+  for _,s in ipairs(specs) do
+    local group=s.name
+    local label=group:sub(1,1):upper()..group:sub(2)
+    local temp=group=="temperature"
+    for _,field in ipairs({
+      {key="min_interval",label="minimum reporting interval",min=10,max=300,step=1,unit="s"},
+      {key="max_interval",label="maximum reporting interval",min=60,max=7200,step=1,unit="s"},
+      {key="reportable_change",label="reporting threshold",min=temp and 0.1 or 1,
+        max=temp and 2 or 10,step=temp and 0.1 or 1,unit=temp and "°C" or "%"}
+    }) do
+      add("number",group.."_"..field.key,{
+        name=label.." "..field.label,entity_category="config",
+        min=field.min,max=field.max,step=field.step,unit_of_measurement=field.unit,mode="box",
+        state_topic=st.."state",value_template="{{ value_json.desired."..group.."."..field.key.." }}",
+        command_topic=cmd.."set",
+        command_template='{"'..group..'":{"'..field.key..'": {{ value | float }}}}',
+        optimistic=false,retain=false,qos=1
+      })
+    end
+    add("sensor",group.."_status",{
+      name=label.." reporting status",entity_category="diagnostic",
+      state_topic=st.."state",value_template="{{ value_json.status."..group.." }}",
+      json_attributes_topic=st.."state",
+      json_attributes_template="{{ value_json.actual."..group.." | default({}) | tojson }}"
+    })
+  end
+  add("button","read",{
+    name="Read reporting configuration",entity_category="config",
+    command_topic=cmd.."get",payload_press="get",retain=false,qos=1
+  })
+  add("sensor","result",{
+    name="Reporting operation result",entity_category="diagnostic",
+    state_topic=st.."result",value_template="{{ value_json.status }}",
+    json_attributes_topic=st.."result",
+    json_attributes_template="{{ {'reason': value_json.reason} | tojson }}"
+  })
+end
+
 function control.attach()
   bridge.subscribe("stbc/+/config/+",on_command)
   bridge.on_discovery(function(device)
     if not th01.matches(device) then return end
+    discover(device)
     publish_state(device)
     local topics=bridge.topics and bridge.topics[device.id]
     if topics then topics[#topics+1]="stb/"..device.id.."/config/state" end

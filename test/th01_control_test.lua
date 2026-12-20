@@ -19,7 +19,8 @@ package.loaded["st.json"]={
   decode=function(s) if s=="bad" then error("bad JSON") end return payloads[s] end
 }
 local pub,subs,discovery,events={},{}
-local bridge={devices={},mqtt={connected=true,publish=function(_,t,p,r) pub[#pub+1]={t=t,p=p,r=r} end}}
+local bridge={devices={},topics={dev={}},bridge_id="stb_bridge_test",status_topic="stb/_bridge/test/status",
+  mqtt={connected=true,publish=function(_,t,p,r) pub[#pub+1]={t=t,p=p,r=r} end}}
 function bridge.subscribe(f,fn) subs[f]=fn end
 function bridge.on_discovery(fn) discovery=fn end
 function bridge.on_event(fn) events=fn end
@@ -64,6 +65,57 @@ local config=m.configuration(d,{battery})
 assert(#config==3 and config[1]==battery and config[2].reportable_change==10)
 discovery(d)
 assert(state().desired.temperature.reportable_change==0.1 and state().status.temperature=="unknown")
+-- HA discovery uses the same device, desired state, and existing get/set topics.
+local entities={}
+local n=0
+for _,msg in ipairs(pub) do
+  if msg.t:match("^homeassistant/") then
+    local p=msg.p
+    assert(msg.r and p.device.identifiers[1]=="stb_dev" and p.device.via_device==bridge.bridge_id)
+    assert(p.availability_mode=="all" and p.availability[1].topic==bridge.status_topic
+      and p.availability[2].topic=="stb/dev/availability")
+    assert(msg.t:match("/"..p.unique_id.."/config$") and not entities[p.unique_id])
+    entities[p.unique_id]=p
+    n=n+1
+  end
+end
+assert(n==10 and #bridge.topics.dev==11 and #d.sent==0)
+local tracked={}
+for _,topic in ipairs(bridge.topics.dev) do tracked[topic]=true end
+for _,msg in ipairs(pub) do assert(tracked[msg.t]) end
+local function entity(key) return assert(entities["stb_dev_th01_"..key]) end
+local codec=require "dkjson"
+for _,group in ipairs({"temperature","humidity"}) do
+  for _,key in ipairs({"min_interval","max_interval","reportable_change"}) do
+    local p=entity(group.."_"..key)
+    local lo,hi,step=10,300,1
+    if key=="max_interval" then lo,hi=60,7200
+    elseif key=="reportable_change" then
+      lo,hi,step=group=="temperature" and 0.1 or 1,group=="temperature" and 2 or 10,group=="temperature" and 0.1 or 1
+    end
+    assert(p.min==lo and p.max==hi and p.step==step and p.entity_category=="config")
+    assert(p.state_topic=="stb/dev/config/state" and p.value_template=="{{ value_json.desired."..group.."."..key.." }}")
+    assert(p.command_topic=="stbc/dev/config/set" and p.retain==false and p.optimistic==false)
+    local rendered=p.command_template:gsub("{{ value | float }}",tostring(lo))
+    local input=assert(codec.decode(rendered))
+    assert(input[group][key]==lo and next(input,group)==nil and next(input[group],key)==nil)
+    local valid,err,selected=m.validate({th01TempMin=10,th01TempMax=300,th01TempChange=1,
+      th01HumidityMin=10,th01HumidityMax=7200,th01HumidityChange=3},input)
+    assert(valid,err)
+    assert(selected[group=="temperature" and 1 or 2] and not selected[group=="temperature" and 2 or 1])
+  end
+  local p=entity(group.."_status")
+  assert(p.entity_category=="diagnostic" and p.value_template=="{{ value_json.status."..group.." }}")
+  assert(p.json_attributes_topic=="stb/dev/config/state"
+    and p.json_attributes_template=="{{ value_json.actual."..group.." | default({}) | tojson }}")
+end
+assert(entity("read").command_topic=="stbc/dev/config/get" and entity("read").retain==false)
+assert(entity("result").state_topic=="stb/dev/config/result")
+-- Re-discovery after a broker reconnect only republishes configs and state.
+bridge.topics.dev={}
+local before=#pub
+discovery(d)
+assert(#pub==before+11 and #bridge.topics.dev==11 and #d.sent==0)
 cmd("stbc/dev/config/get","")
 assert(#d.sent==1 and #d.configured==0)
 assert(state().active_cluster=="temperature" and state().status.humidity=="queued")
@@ -153,6 +205,9 @@ assert(result().status=="unverified")
 -- Non-TH01 devices are untouched.
 local count=#d.sent
 d.model="SNZB-02P"
+local published=#pub
+discovery(d)
+assert(#pub==published)
 cmd("stbc/dev/config/get","")
 m.info_changed(nil,d,nil,{})
 assert(#d.sent==count)
